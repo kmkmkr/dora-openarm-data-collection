@@ -48,6 +48,18 @@ APPTAINER_ARGS=(
     --env "UV_PROJECT_ENVIRONMENT=/workspace/lerobot/.venv"
 )
 
+if [ -n "${OUTPUT_BASE_DIR:-}" ]; then
+    if [[ "${OUTPUT_BASE_DIR}" != /* || ! -d "${OUTPUT_BASE_DIR}" ]]; then
+        echo "OUTPUT_BASE_DIR must be an existing absolute directory: ${OUTPUT_BASE_DIR}" >&2
+        exit 1
+    fi
+    APPTAINER_ARGS+=(--env "OUTPUT_BASE_DIR=${OUTPUT_BASE_DIR}")
+    case "${OUTPUT_BASE_DIR}" in
+        "${DORA_ROOT}" | "${DORA_ROOT}"/*) ;;
+        *) APPTAINER_ARGS+=(--bind "${OUTPUT_BASE_DIR}:${OUTPUT_BASE_DIR}") ;;
+    esac
+fi
+
 NV_MODE="${LEROBOT_OPENARM_NV:-auto}"
 USE_SOFTWARE_VULKAN=0
 case "${NV_MODE}" in

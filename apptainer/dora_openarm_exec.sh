@@ -35,6 +35,21 @@ APPTAINER_ARGS=(
     --env "UV_PROJECT_ENVIRONMENT=/workspace/dora-openarm-data-collection/.venv"
 )
 
+if [ -n "${OUTPUT_BASE_DIR:-}" ]; then
+    if [[ "${OUTPUT_BASE_DIR}" != /* || ! -d "${OUTPUT_BASE_DIR}" ]]; then
+        echo "OUTPUT_BASE_DIR must be an existing absolute directory: ${OUTPUT_BASE_DIR}" >&2
+        exit 1
+    fi
+    APPTAINER_ARGS+=(--env "OUTPUT_BASE_DIR=${OUTPUT_BASE_DIR}")
+    if [ -n "${DIRECTORY:-}" ]; then
+        APPTAINER_ARGS+=(--env "DIRECTORY=${DIRECTORY}")
+    fi
+    case "${OUTPUT_BASE_DIR}" in
+        "${REPO_ROOT}" | "${REPO_ROOT}"/*) ;;
+        *) APPTAINER_ARGS+=(--bind "${OUTPUT_BASE_DIR}:${OUTPUT_BASE_DIR}") ;;
+    esac
+fi
+
 if [ -d "${LEROBOT_DIR}" ]; then
     APPTAINER_ARGS+=(--bind "${LEROBOT_DIR}:/workspace/lerobot")
 fi

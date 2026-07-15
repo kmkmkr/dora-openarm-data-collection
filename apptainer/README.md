@@ -199,6 +199,42 @@ LEFT_J7_TUNING_PROFILE=official \
 fail episodeがない場合、fail側は作成されません。LeRobot変換を行わずOpenArmDatasetだけを
 保存する場合は`AUTO_CONVERT_LEROBOT=0`を付けて起動します。
 
+### 保存先を変更する
+
+既定ではリポジトリ直下へ保存します。OpenArmDataset、変換後のLeRobotDataset、Rerun dataを
+まとめて別の場所へ保存する場合は、書き込み可能な絶対pathを`OUTPUT_BASE_DIR`へ指定します。
+
+```bash
+OUTPUT_BASE_DIR=/mnt/data/openarm_datasets \
+  NAME=pick_spoon_001 \
+  ENABLE_CAMERA=1 CAMERA_MAP=front=/dev/video4 \
+  ./apptainer/run_openarm_teleop_udp_record.sh
+```
+
+この例では次の構成になります。
+
+```text
+/mnt/data/openarm_datasets/
+├── pick_spoon_001/
+├── pick_spoon_001_success_lerobot/
+├── pick_spoon_001_fail_lerobot/
+├── pick_spoon_001_success_lerobot_viz/
+└── pick_spoon_001_fail_lerobot_viz/
+```
+
+保存先は必要に応じて作成され、書き込み可能かをCAN設定・アーム起動より前に検査します。リポジトリ
+外のpathはDora、LeRobot変換、可視化の各Apptainerへ同じ絶対pathでbindされます。
+`LEROBOT_*_OUTPUT_ROOT`を相対pathで上書きした場合も`OUTPUT_BASE_DIR`を基準に解決します。
+`J7_TRACE_SAMPLES`を有効にした場合のtraceも同じ場所へ保存します。
+
+外部保存した`.rrd`を後からViewerで開く場合も保存先を渡します。
+
+```bash
+OUTPUT_BASE_DIR=/mnt/data/openarm_datasets \
+  ./apptainer/rerun_viewer.sh \
+  /mnt/data/openarm_datasets/pick_spoon_001_success_lerobot_viz/local_pick_spoon_001_success_episode_0.rrd
+```
+
 ### テレオペ中のRerun表示（オプション）
 
 通常収録ではWeb UIだけを使用します。画像履歴やRerunのtimelineが必要なデバッグ時だけ、先に
@@ -262,6 +298,7 @@ apptainer build --fakeroot --force \
 | 変数 | 用途 | 既定値 |
 |---|---|---|
 | `NAME` | dataset名 | timestamp付き自動生成 |
+| `OUTPUT_BASE_DIR` | OpenArm・LeRobot・Rerun dataの保存基準directory | リポジトリ直下 |
 | `PORT` | UIの開始ポート | `8000` |
 | `CAMERA_MAP` | 保存名とdeviceの対応 | 未指定 |
 | `ENABLE_CAMERA_PREVIEW` | Web UIへ最新画像を表示 | `1` |

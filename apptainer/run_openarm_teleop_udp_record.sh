@@ -3,6 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 DORA_REPO=$(cd -- "$SCRIPT_DIR/.." && pwd)
+OUTPUT_BASE_DIR=${OUTPUT_BASE_DIR:-$DORA_REPO}
 
 OPENARM_TELEOP_REPO=${OPENARM_TELEOP_REPO:-/home/nakamura/gitrepo/openarm_teleop}
 OPENARM_TELEOP_SIF=${OPENARM_TELEOP_SIF:-$OPENARM_TELEOP_REPO/openarm_teleop.sif}
@@ -133,7 +134,7 @@ if [[ -n "$LEFT_FOLLOWER_J7_FO" && -z "$LEFT_FOLLOWER_J7_FO_SCALE_WAS_SET" ]]; t
     LEFT_FOLLOWER_J7_FO_SCALE=
 fi
 J7_TRACE_SAMPLES=${J7_TRACE_SAMPLES:-0}
-J7_TRACE_DIR=${J7_TRACE_DIR:-$DORA_REPO/${NAME}_j7_trace}
+J7_TRACE_DIR=${J7_TRACE_DIR:-$OUTPUT_BASE_DIR/${NAME}_j7_trace}
 CAN_IFACES=${CAN_IFACES:-"$RIGHT_LEADER_CAN $LEFT_LEADER_CAN $RIGHT_FOLLOWER_CAN $LEFT_FOLLOWER_CAN"}
 
 usage() {
@@ -142,6 +143,7 @@ Usage: $(basename "$0")
 
 Environment overrides:
   NAME=<dataset_name>
+  OUTPUT_BASE_DIR=/absolute/output/path  # OpenArm, LeRobot, and Rerun data; default: repository root
   CONFIGURE_CAN=0|1
   PORT=8000 AUTO_PORT=0|1
   ENABLE_CAMERA=0|1 CAMERA_PATH=/dev/video4 CAMERA_NAME=d435 CAMERA_MAP=front=/dev/video4,wrist=/dev/video8
@@ -188,7 +190,7 @@ Environment overrides:
   LEFT_LEADER_J7_FO=<Nm>  # optional; left leader J7 only, allowed range: -0.2..0.2
   LEFT_FOLLOWER_J7_FO=<Nm>  # optional; left follower J7 only, allowed range: -0.2..0.2
   J7_TRACE_SAMPLES=0..10000  # optional; capture first bilateral-control J7 cycles on the left
-  J7_TRACE_DIR=/absolute/path  # default: <repo>/<NAME>_j7_trace
+  J7_TRACE_DIR=/absolute/path  # default: <OUTPUT_BASE_DIR>/<NAME>_j7_trace
 
 After this script starts, operate episodes manually from the printed UI URL
 or with curl: /start, /success or /fail, /quit. Do not use /arm/start or /arm/stop.
@@ -264,6 +266,27 @@ validate_bool_setting() {
         exit 1
     fi
 }
+
+resolve_output_path() {
+    local path=$1
+    if [[ "$path" == /* ]]; then
+        printf '%s\n' "$path"
+    else
+        printf '%s/%s\n' "$OUTPUT_BASE_DIR" "$path"
+    fi
+}
+
+container_path_arg() {
+    local path=$1
+    if [[ "$path" == "$DORA_REPO" ]]; then
+        printf '.\n'
+    elif [[ "$path" == "$DORA_REPO"/* ]]; then
+        printf '%s\n' "${path#$DORA_REPO/}"
+    else
+        printf '%s\n' "$path"
+    fi
+}
+
 validate_home_setting HOME_J1_BACK_DEG "$HOME_J1_BACK_DEG" 0 30 degrees
 validate_home_setting HOME_J2_OUT_DEG "$HOME_J2_OUT_DEG" 0 30 degrees
 validate_home_setting HOME_J4_RAD "$HOME_J4_RAD" 0 2.443461 radians
@@ -317,6 +340,26 @@ if [[ "$J7_TRACE_SAMPLES" != "0" && "$J7_TRACE_DIR" != /* ]]; then
     echo "[ERROR] J7_TRACE_DIR must be an absolute path: $J7_TRACE_DIR" >&2
     exit 1
 fi
+if [[ "$OUTPUT_BASE_DIR" != /* ]]; then
+    echo "[ERROR] OUTPUT_BASE_DIR must be an absolute path: $OUTPUT_BASE_DIR" >&2
+    exit 1
+fi
+if [[ "$OUTPUT_BASE_DIR" == *:* || "$OUTPUT_BASE_DIR" == *","* ||
+    "$OUTPUT_BASE_DIR" == *"'"* || "$OUTPUT_BASE_DIR" == *$'\n'* ]]; then
+    echo "[ERROR] OUTPUT_BASE_DIR contains a character that cannot be used in an Apptainer bind: $OUTPUT_BASE_DIR" >&2
+    exit 1
+fi
+if ! mkdir -p -- "$OUTPUT_BASE_DIR"; then
+    echo "[ERROR] Failed to create OUTPUT_BASE_DIR: $OUTPUT_BASE_DIR" >&2
+    exit 1
+fi
+OUTPUT_BASE_DIR=$(cd -- "$OUTPUT_BASE_DIR" && pwd -P)
+if [[ ! -w "$OUTPUT_BASE_DIR" ]]; then
+    echo "[ERROR] OUTPUT_BASE_DIR is not writable: $OUTPUT_BASE_DIR" >&2
+    exit 1
+fi
+DIRECTORY=$(container_path_arg "$OUTPUT_BASE_DIR")
+export OUTPUT_BASE_DIR DIRECTORY
 
 require_file() {
     local path=$1
@@ -847,18 +890,9 @@ PIDS=()
 NAMES=()
 CLEANING_UP=0
 
-dora_path_arg() {
-    local path=$1
-    if [[ "$path" == "$DORA_REPO"/* ]]; then
-        printf '%s\n' "${path#$DORA_REPO/}"
-    else
-        printf '%s\n' "$path"
-    fi
-}
-
 read_lerobot_total_episodes() {
     local output_root=$1
-    python3 - "$DORA_REPO/$output_root/meta/info.json" <<'PYINFO'
+    python3 - "$output_root/meta/info.json" <<'PYINFO'
 import json
 import sys
 from pathlib import Path
@@ -881,7 +915,7 @@ generate_lerobot_viz() {
         return 0
     fi
 
-    if [[ ! -f "$DORA_REPO/$output_root/meta/info.json" ]]; then
+    if [[ ! -f "$output_root/meta/info.json" ]]; then
         echo "[INFO] No $label LeRobotDataset was created; skipping .rrd generation."
         return 0
     fi
@@ -903,10 +937,10 @@ generate_lerobot_viz() {
         if ! (
             cd "$DORA_REPO" && ./apptainer/lerobot_dataset_viz.sh \
                 --repo-id "$repo_id" \
-                --root "$output_root" \
+                --root "$(container_path_arg "$output_root")" \
                 --episode-index "$episode_index" \
                 --save 1 \
-                --output-dir "$viz_output_dir" \
+                --output-dir "$(container_path_arg "$viz_output_dir")" \
                 --batch-size "$LEROBOT_VIZ_BATCH_SIZE" \
                 --num-workers "$LEROBOT_VIZ_NUM_WORKERS"
         ); then
@@ -923,8 +957,8 @@ convert_lerobot_outcome() {
     local label=$5
 
     local convert_args=(
-        "$source_root"
-        --output-root "$output_root"
+        "$(container_path_arg "$source_root")"
+        --output-root "$(container_path_arg "$output_root")"
         --repo-id "$repo_id"
         --fps "$LEROBOT_FPS"
         --episode-outcome "$outcome"
@@ -959,10 +993,10 @@ run_lerobot_postprocess() {
     require_file "$DORA_REPO/apptainer/lerobot_dataset_viz.sh"
 
     local source_root
-    source_root=$(dora_path_arg "$NAME")
+    source_root=$(resolve_output_path "$NAME")
 
-    if [[ ! -d "$DORA_REPO/$source_root" ]]; then
-        echo "[ERROR] OpenArm dataset was not found: $DORA_REPO/$source_root" >&2
+    if [[ ! -d "$source_root" ]]; then
+        echo "[ERROR] OpenArm dataset was not found: $source_root" >&2
         return 1
     fi
 
@@ -970,21 +1004,21 @@ run_lerobot_postprocess() {
         convert_lerobot_outcome \
             success \
             "$LEROBOT_SUCCESS_REPO_ID" \
-            "$(dora_path_arg "$LEROBOT_SUCCESS_OUTPUT_ROOT")" \
-            "$(dora_path_arg "$LEROBOT_SUCCESS_VIZ_OUTPUT_DIR")" \
+            "$(resolve_output_path "$LEROBOT_SUCCESS_OUTPUT_ROOT")" \
+            "$(resolve_output_path "$LEROBOT_SUCCESS_VIZ_OUTPUT_DIR")" \
             success || return 1
         convert_lerobot_outcome \
             fail \
             "$LEROBOT_FAIL_REPO_ID" \
-            "$(dora_path_arg "$LEROBOT_FAIL_OUTPUT_ROOT")" \
-            "$(dora_path_arg "$LEROBOT_FAIL_VIZ_OUTPUT_DIR")" \
+            "$(resolve_output_path "$LEROBOT_FAIL_OUTPUT_ROOT")" \
+            "$(resolve_output_path "$LEROBOT_FAIL_VIZ_OUTPUT_DIR")" \
             fail || return 1
     else
         convert_lerobot_outcome \
             "$LEROBOT_EPISODE_OUTCOME" \
             "$LEROBOT_REPO_ID" \
-            "$(dora_path_arg "$LEROBOT_OUTPUT_ROOT")" \
-            "$(dora_path_arg "$LEROBOT_VIZ_OUTPUT_DIR")" \
+            "$(resolve_output_path "$LEROBOT_OUTPUT_ROOT")" \
+            "$(resolve_output_path "$LEROBOT_VIZ_OUTPUT_DIR")" \
             "$LEROBOT_EPISODE_OUTCOME" || return 1
     fi
 
@@ -1060,6 +1094,7 @@ if [[ "$J7_TRACE_SAMPLES" != "0" ]]; then
 fi
 
 echo "[INFO] Dataset NAME=$NAME"
+echo "[INFO] Output base directory=$OUTPUT_BASE_DIR"
 echo "[INFO] Dataflow=$DORA_DATAFLOW"
 echo "[INFO] UI URL=http://127.0.0.1:$PORT"
 if [[ "$ENABLE_CAMERA" == "1" ]]; then
@@ -1140,7 +1175,7 @@ start_bg "openarm_teleop left" \
 sleep "$START_DELAY_SEC"
 
 start_bg "dora UDP recorder" \
-    bash -lc "cd '$DORA_REPO' && export NAME='$NAME' PORT='$PORT' IMAGE_WIDTH='$CAMERA_WIDTH' IMAGE_HEIGHT='$CAMERA_HEIGHT' CAMERA_FPS='$CAMERA_FPS' CAMERA_FOURCC='$CAMERA_FOURCC' JPEG_QUALITY='$CAMERA_JPEG_QUALITY'; if [[ '$DORA_RECORDER_BIND_DEV' == '1' ]]; then export DORA_OPENARM_BIND_DEV=1; else unset DORA_OPENARM_BIND_DEV; fi; if [[ '$DORA_RECORDER_WITH_SUDO' == '1' ]]; then exec ${SUDO_E[*]} ./apptainer/dora_openarm_exec.sh dora run '$DORA_DATAFLOW'; else exec ./apptainer/dora_openarm_exec.sh dora run '$DORA_DATAFLOW'; fi"
+    bash -lc "cd '$DORA_REPO' && export NAME='$NAME' DIRECTORY='$DIRECTORY' OUTPUT_BASE_DIR='$OUTPUT_BASE_DIR' PORT='$PORT' IMAGE_WIDTH='$CAMERA_WIDTH' IMAGE_HEIGHT='$CAMERA_HEIGHT' CAMERA_FPS='$CAMERA_FPS' CAMERA_FOURCC='$CAMERA_FOURCC' JPEG_QUALITY='$CAMERA_JPEG_QUALITY'; if [[ '$DORA_RECORDER_BIND_DEV' == '1' ]]; then export DORA_OPENARM_BIND_DEV=1; else unset DORA_OPENARM_BIND_DEV; fi; if [[ '$DORA_RECORDER_WITH_SUDO' == '1' ]]; then exec ${SUDO_E[*]} ./apptainer/dora_openarm_exec.sh dora run '$DORA_DATAFLOW'; else exec ./apptainer/dora_openarm_exec.sh dora run '$DORA_DATAFLOW'; fi"
 
 DORA_PID=${PIDS[-1]}
 
