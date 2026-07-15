@@ -1,0 +1,70 @@
+# Copyright 2026 Enactic, Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Record OpenArm telemetry emitted by openarm_teleop.
+# This dataflow does not open CAN interfaces and does not send arm commands.
+
+nodes:
+  - id: ui
+    build: pip install -e nodes/dora-openarm-data-collection-ui
+    path: dora-openarm-data-collection-ui
+    env:
+      METADATA_FILE: "metadata_no_camera.yaml"
+      AUTO_ARM_START: "no"
+      CAMERA_NAMES: ""
+      ENABLE_CAMERA_PREVIEW: "0"
+    inputs:
+      tick: dora/timer/secs/1
+    outputs:
+      - command
+      - arm_command
+
+  - id: quittable-tick-telemetry
+    build: pip install -e nodes/dora-openarm-quitter
+    path: dora-openarm-quitter
+    inputs:
+      command: ui/command
+      tick: dora/timer/millis/10
+    outputs:
+      - tick
+
+  - id: teleop-right
+    build: pip install -e nodes/dora-openarm-teleop-udp
+    path: dora-openarm-teleop-udp
+    args: "--side right_arm --port 50100"
+    inputs:
+      command: ui/command
+      tick: quittable-tick-telemetry/tick
+    outputs:
+      - telemetry
+
+  - id: teleop-left
+    build: pip install -e nodes/dora-openarm-teleop-udp
+    path: dora-openarm-teleop-udp
+    args: "--side left_arm --port 50101"
+    inputs:
+      command: ui/command
+      tick: quittable-tick-telemetry/tick
+    outputs:
+      - telemetry
+
+  - id: recorder
+    build: pip install -e nodes/dora-openarm-dataset-recorder
+    path: dora-openarm-dataset-recorder
+    env:
+      METADATA_FILE: "metadata_no_camera.yaml"
+    inputs:
+      command: ui/command
+      arm_right_telemetry: teleop-right/telemetry
+      arm_left_telemetry: teleop-left/telemetry

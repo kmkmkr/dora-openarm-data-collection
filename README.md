@@ -2,6 +2,11 @@
 
 This repository provides data collection configurations for [OpenArm](https://openarm.dev/) with [dora-rs](https://dora-rs.ai/).
 
+## Apptainer environment
+
+Use [`apptainer/README.md`](apptainer/README.md) to build and run the
+OpenArm/dora data collection environment in Apptainer.
+
 ## Configurations
 
 [`metadata.yaml`](metadata.yaml) is metadata used by all configurations.

@@ -1,0 +1,32 @@
+# Copyright 2026 Enactic, Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+[project]
+name = "dora-openarm-teleop-udp"
+version = "0.1.0"
+authors = [{ name = "Enactic, Inc." }]
+description = "Dora node that receives OpenArm teleop telemetry over UDP"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.10"
+dependencies = ["dora-rs >= 0.5.0", "pyarrow"]
+
+[project.scripts]
+dora-openarm-teleop-udp = "dora_openarm_teleop_udp.main:main"
+
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]

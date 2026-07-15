@@ -1,0 +1,17 @@
+[project]
+name = "dora-v4l2-camera"
+version = "0.1.0"
+description = "Dora V4L2 camera node with explicit backend and FOURCC settings"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.10"
+dependencies = ["dora-rs >= 0.5.0", "pyarrow", "opencv-python"]
+
+[project.scripts]
+dora-v4l2-camera = "dora_v4l2_camera.main:main"
+
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]

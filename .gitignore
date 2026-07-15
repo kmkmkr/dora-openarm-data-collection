@@ -14,3 +14,19 @@
 
 /dataset/
 /out/
+/.venv/
+/data/
+/vr_data/
+/apptainer/*.sif
+
+/.generated/
+/dataflow-openarm-teleop-udp-cameras-*.generated.yaml
+
+# Local Python/build artifacts and recorded teleoperation sessions.
+__pycache__/
+*.py[cod]
+*.egg-info/
+*.orig
+/can*_after.txt
+/can*_startup.log
+/openarm_teleop_udp_*/

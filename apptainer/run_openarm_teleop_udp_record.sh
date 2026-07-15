@@ -1,0 +1,1176 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+DORA_REPO=$(cd -- "$SCRIPT_DIR/.." && pwd)
+
+OPENARM_TELEOP_REPO=${OPENARM_TELEOP_REPO:-/home/nakamura/gitrepo/openarm_teleop}
+OPENARM_TELEOP_SIF=${OPENARM_TELEOP_SIF:-$OPENARM_TELEOP_REPO/openarm_teleop.sif}
+ENABLE_CAMERA=${ENABLE_CAMERA:-0}
+CAMERA_MAP=${CAMERA_MAP:-}
+CAMERA_NAME=${CAMERA_NAME:-d435}
+CAMERA_PATH_EXPLICIT=0
+if [[ -n "${CAMERA_PATH:-}" ]]; then
+    CAMERA_PATH_EXPLICIT=1
+else
+    CAMERA_PATH=auto
+fi
+CAMERA_AUTO_DETECT=${CAMERA_AUTO_DETECT:-$([[ "$CAMERA_PATH_EXPLICIT" == "0" && -z "$CAMERA_MAP" ]] && echo 1 || echo 0)}
+CAMERA_WIDTH=${CAMERA_WIDTH:-640}
+CAMERA_HEIGHT=${CAMERA_HEIGHT:-480}
+CAMERA_FPS=${CAMERA_FPS:-30}
+CAMERA_FOURCC=${CAMERA_FOURCC:-YUYV}
+CAMERA_JPEG_QUALITY=${CAMERA_JPEG_QUALITY:-90}
+ENABLE_CAMERA_PREVIEW=${ENABLE_CAMERA_PREVIEW:-1}
+CAMERA_PREVIEW_FPS=${CAMERA_PREVIEW_FPS:-10}
+ENABLE_RERUN_PREVIEW=${ENABLE_RERUN_PREVIEW:-0}
+DORA_RERUN_VERSION=${DORA_RERUN_VERSION:-0.5.0}
+RERUN_SDK_VERSION=${RERUN_SDK_VERSION:-0.33.1}
+RERUN_SERVER_ADDR=${RERUN_SERVER_ADDR:-rerun+http://127.0.0.1:9876/proxy}
+DORA_DATAFLOW=${DORA_DATAFLOW:-}
+DORA_DATAFLOW_EXPLICIT=0
+if [[ -n "$DORA_DATAFLOW" ]]; then
+    DORA_DATAFLOW_EXPLICIT=1
+fi
+NAME=${NAME:-openarm_teleop_udp_nocam_$(date +%Y%m%d_%H%M%S)}
+if [[ "$ENABLE_CAMERA" == "1" && "$NAME" == openarm_teleop_udp_nocam_* ]]; then
+    NAME=${NAME/openarm_teleop_udp_nocam_/openarm_teleop_udp_d435_}
+fi
+if [[ -z "$DORA_DATAFLOW" ]]; then
+    if [[ "$ENABLE_CAMERA" == "1" ]]; then
+        DORA_DATAFLOW="dataflow-openarm-teleop-udp-cameras-${NAME}.generated.yaml"
+    else
+        DORA_DATAFLOW=dataflow-openarm-teleop-udp-no-camera.yaml
+    fi
+fi
+CAMERA_NAMES=()
+CAMERA_PATHS=()
+CAMERA_NAMES_CSV=""
+LEROBOT_CAMERA_NAMES=${LEROBOT_CAMERA_NAMES:-}
+CONFIGURE_CAN=${CONFIGURE_CAN:-1}
+START_DELAY_SEC=${START_DELAY_SEC:-2}
+PORT=${PORT:-8000}
+AUTO_PORT=${AUTO_PORT:-1}
+CLEANUP_STALE_DORA=${CLEANUP_STALE_DORA:-1}
+DORA_RECORDER_WITH_SUDO=${DORA_RECORDER_WITH_SUDO:-0}
+DORA_RECORDER_BIND_DEV=${DORA_RECORDER_BIND_DEV:-0}
+GRANT_CAMERA_ACL=${GRANT_CAMERA_ACL:-1}
+AUTO_CONVERT_LEROBOT=${AUTO_CONVERT_LEROBOT:-1}
+AUTO_GENERATE_LEROBOT_VIZ=${AUTO_GENERATE_LEROBOT_VIZ:-1}
+LEROBOT_SPLIT_OUTCOMES=${LEROBOT_SPLIT_OUTCOMES:-1}
+LEROBOT_EPISODE_OUTCOME=${LEROBOT_EPISODE_OUTCOME:-success}
+LEROBOT_REPO_ID=${LEROBOT_REPO_ID:-local/$NAME}
+LEROBOT_OUTPUT_ROOT=${LEROBOT_OUTPUT_ROOT:-${NAME}_lerobot}
+LEROBOT_VIZ_OUTPUT_DIR=${LEROBOT_VIZ_OUTPUT_DIR:-${NAME}_lerobot_viz}
+LEROBOT_SUCCESS_REPO_ID=${LEROBOT_SUCCESS_REPO_ID:-${LEROBOT_REPO_ID}_success}
+LEROBOT_FAIL_REPO_ID=${LEROBOT_FAIL_REPO_ID:-${LEROBOT_REPO_ID}_fail}
+LEROBOT_SUCCESS_OUTPUT_ROOT=${LEROBOT_SUCCESS_OUTPUT_ROOT:-${NAME}_success_lerobot}
+LEROBOT_FAIL_OUTPUT_ROOT=${LEROBOT_FAIL_OUTPUT_ROOT:-${NAME}_fail_lerobot}
+LEROBOT_SUCCESS_VIZ_OUTPUT_DIR=${LEROBOT_SUCCESS_VIZ_OUTPUT_DIR:-${NAME}_success_lerobot_viz}
+LEROBOT_FAIL_VIZ_OUTPUT_DIR=${LEROBOT_FAIL_VIZ_OUTPUT_DIR:-${NAME}_fail_lerobot_viz}
+LEROBOT_FPS=${LEROBOT_FPS:-30}
+LEROBOT_VIZ_BATCH_SIZE=${LEROBOT_VIZ_BATCH_SIZE:-64}
+LEROBOT_VIZ_NUM_WORKERS=${LEROBOT_VIZ_NUM_WORKERS:-0}
+LEROBOT_OVERWRITE=${LEROBOT_OVERWRITE:-1}
+
+RIGHT_LEADER_CAN=${RIGHT_LEADER_CAN:-can0}
+LEFT_LEADER_CAN=${LEFT_LEADER_CAN:-can1}
+RIGHT_FOLLOWER_CAN=${RIGHT_FOLLOWER_CAN:-can2}
+LEFT_FOLLOWER_CAN=${LEFT_FOLLOWER_CAN:-can3}
+HOME_J1_BACK_DEG=${HOME_J1_BACK_DEG:-15}
+HOME_J2_OUT_DEG=${HOME_J2_OUT_DEG:-15}
+HOME_J4_RAD=${HOME_J4_RAD:-0}
+LEFT_J7_TUNING_PROFILE=${LEFT_J7_TUNING_PROFILE:-validated}
+case "$LEFT_J7_TUNING_PROFILE" in
+    validated)
+        DEFAULT_LEFT_LEADER_J7_KP=20.0
+        DEFAULT_LEFT_FOLLOWER_J7_KP=
+        DEFAULT_LEFT_LEADER_J7_GRAVITY_SCALE=0.95
+        DEFAULT_LEFT_FOLLOWER_J7_GRAVITY_SCALE=0.95
+        DEFAULT_LEFT_LEADER_J7_FC_SCALE=0.25
+        DEFAULT_LEFT_FOLLOWER_J7_FC_SCALE=0.25
+        DEFAULT_LEFT_LEADER_J7_FV_SCALE=0.25
+        DEFAULT_LEFT_FOLLOWER_J7_FV_SCALE=0.25
+        DEFAULT_LEFT_LEADER_J7_FO_SCALE=0.15
+        DEFAULT_LEFT_FOLLOWER_J7_FO_SCALE=0.15
+        ;;
+    official)
+        DEFAULT_LEFT_LEADER_J7_KP=
+        DEFAULT_LEFT_FOLLOWER_J7_KP=
+        DEFAULT_LEFT_LEADER_J7_GRAVITY_SCALE=
+        DEFAULT_LEFT_FOLLOWER_J7_GRAVITY_SCALE=
+        DEFAULT_LEFT_LEADER_J7_FC_SCALE=
+        DEFAULT_LEFT_FOLLOWER_J7_FC_SCALE=
+        DEFAULT_LEFT_LEADER_J7_FV_SCALE=
+        DEFAULT_LEFT_FOLLOWER_J7_FV_SCALE=
+        DEFAULT_LEFT_LEADER_J7_FO_SCALE=
+        DEFAULT_LEFT_FOLLOWER_J7_FO_SCALE=
+        ;;
+    *)
+        echo "[ERROR] LEFT_J7_TUNING_PROFILE must be validated or official: $LEFT_J7_TUNING_PROFILE" >&2
+        exit 1
+        ;;
+esac
+
+LEFT_LEADER_J7_FO_SCALE_WAS_SET=${LEFT_LEADER_J7_FO_SCALE+x}
+LEFT_FOLLOWER_J7_FO_SCALE_WAS_SET=${LEFT_FOLLOWER_J7_FO_SCALE+x}
+LEFT_LEADER_J7_KP=${LEFT_LEADER_J7_KP-$DEFAULT_LEFT_LEADER_J7_KP}
+LEFT_FOLLOWER_J7_KP=${LEFT_FOLLOWER_J7_KP-$DEFAULT_LEFT_FOLLOWER_J7_KP}
+LEFT_LEADER_J7_GRAVITY_SCALE=${LEFT_LEADER_J7_GRAVITY_SCALE-$DEFAULT_LEFT_LEADER_J7_GRAVITY_SCALE}
+LEFT_FOLLOWER_J7_GRAVITY_SCALE=${LEFT_FOLLOWER_J7_GRAVITY_SCALE-$DEFAULT_LEFT_FOLLOWER_J7_GRAVITY_SCALE}
+LEFT_LEADER_J7_FC_SCALE=${LEFT_LEADER_J7_FC_SCALE-$DEFAULT_LEFT_LEADER_J7_FC_SCALE}
+LEFT_FOLLOWER_J7_FC_SCALE=${LEFT_FOLLOWER_J7_FC_SCALE-$DEFAULT_LEFT_FOLLOWER_J7_FC_SCALE}
+LEFT_LEADER_J7_FV_SCALE=${LEFT_LEADER_J7_FV_SCALE-$DEFAULT_LEFT_LEADER_J7_FV_SCALE}
+LEFT_FOLLOWER_J7_FV_SCALE=${LEFT_FOLLOWER_J7_FV_SCALE-$DEFAULT_LEFT_FOLLOWER_J7_FV_SCALE}
+LEFT_LEADER_J7_FO_SCALE=${LEFT_LEADER_J7_FO_SCALE-$DEFAULT_LEFT_LEADER_J7_FO_SCALE}
+LEFT_FOLLOWER_J7_FO_SCALE=${LEFT_FOLLOWER_J7_FO_SCALE-$DEFAULT_LEFT_FOLLOWER_J7_FO_SCALE}
+LEFT_LEADER_J7_FO=${LEFT_LEADER_J7_FO-}
+LEFT_FOLLOWER_J7_FO=${LEFT_FOLLOWER_J7_FO-}
+if [[ -n "$LEFT_LEADER_J7_FO" && -z "$LEFT_LEADER_J7_FO_SCALE_WAS_SET" ]]; then
+    LEFT_LEADER_J7_FO_SCALE=
+fi
+if [[ -n "$LEFT_FOLLOWER_J7_FO" && -z "$LEFT_FOLLOWER_J7_FO_SCALE_WAS_SET" ]]; then
+    LEFT_FOLLOWER_J7_FO_SCALE=
+fi
+J7_TRACE_SAMPLES=${J7_TRACE_SAMPLES:-0}
+J7_TRACE_DIR=${J7_TRACE_DIR:-$DORA_REPO/${NAME}_j7_trace}
+CAN_IFACES=${CAN_IFACES:-"$RIGHT_LEADER_CAN $LEFT_LEADER_CAN $RIGHT_FOLLOWER_CAN $LEFT_FOLLOWER_CAN"}
+
+usage() {
+    cat <<EOF
+Usage: $(basename "$0")
+
+Environment overrides:
+  NAME=<dataset_name>
+  CONFIGURE_CAN=0|1
+  PORT=8000 AUTO_PORT=0|1
+  ENABLE_CAMERA=0|1 CAMERA_PATH=/dev/video4 CAMERA_NAME=d435 CAMERA_MAP=front=/dev/video4,wrist=/dev/video8
+  CAMERA_AUTO_DETECT=0|1 CAMERA_WIDTH=640 CAMERA_HEIGHT=480 CAMERA_FPS=30 CAMERA_FOURCC=YUYV
+  ENABLE_CAMERA_PREVIEW=0|1 CAMERA_PREVIEW_FPS=10  # browser preview only; recording stays at CAMERA_FPS
+  ENABLE_RERUN_PREVIEW=0|1 RERUN_SERVER_ADDR=rerun+http://127.0.0.1:9876/proxy
+  DORA_RERUN_VERSION=0.5.0 RERUN_SDK_VERSION=0.33.1
+    If CAMERA_MAP is set, each entry maps <camera_name>=<device_path>. If CAMERA_PATH is omitted,
+    a single readable /dev/video* device is probed and /dev/video4 is preferred for the D435 color stream.
+    Rerun preview is opt-in and requires a viewer listening at RERUN_SERVER_ADDR before this script starts.
+  CLEANUP_STALE_DORA=0|1
+  DORA_RECORDER_WITH_SUDO=0|1
+  DORA_RECORDER_BIND_DEV=0|1
+  GRANT_CAMERA_ACL=0|1
+  AUTO_CONVERT_LEROBOT=0|1 AUTO_GENERATE_LEROBOT_VIZ=0|1
+  LEROBOT_SPLIT_OUTCOMES=0|1 LEROBOT_EPISODE_OUTCOME=success|fail|all
+  LEROBOT_SUCCESS_OUTPUT_ROOT=<dataset_name>_success_lerobot
+  LEROBOT_FAIL_OUTPUT_ROOT=<dataset_name>_fail_lerobot
+  LEROBOT_SUCCESS_VIZ_OUTPUT_DIR=<dataset_name>_success_lerobot_viz
+  LEROBOT_FAIL_VIZ_OUTPUT_DIR=<dataset_name>_fail_lerobot_viz
+  LEROBOT_OUTPUT_ROOT=<dataset_name>_lerobot LEROBOT_VIZ_OUTPUT_DIR=<dataset_name>_lerobot_viz
+  LEROBOT_FPS=30 LEROBOT_OVERWRITE=0|1
+  OPENARM_TELEOP_REPO=/path/to/openarm_teleop
+  OPENARM_TELEOP_SIF=/path/to/openarm_teleop.sif
+  RIGHT_LEADER_CAN=can0 LEFT_LEADER_CAN=can1 RIGHT_FOLLOWER_CAN=can2 LEFT_FOLLOWER_CAN=can3
+  HOME_J1_BACK_DEG=15 # 0..30; left/right J1 use opposite signs to move backward
+  HOME_J2_OUT_DEG=15  # 0..30; left/right J2 use opposite signs to move outward
+  HOME_J4_RAD=0       # 0..2.443461; default keeps the elbow straight
+  LEFT_J7_TUNING_PROFILE=validated|official  # default: validated
+    validated: leader Kp=20, follower Kp=25 (official); gravity/Fc/Fv/Fo scales
+               are 0.95/0.25/0.25/0.15 for left leader/follower J7.
+    official: do not apply left J7 overrides. Individual variables below override the profile.
+  LEFT_LEADER_J7_KP=<gain>  # optional; left leader J7 only, allowed range: 1.0..25.0
+  LEFT_FOLLOWER_J7_KP=<gain>  # optional; left follower J7 only, allowed range: 1.0..25.0
+  LEFT_LEADER_J7_GRAVITY_SCALE=0..1 LEFT_FOLLOWER_J7_GRAVITY_SCALE=0..1
+  LEFT_LEADER_J7_FC_SCALE=0..1 LEFT_FOLLOWER_J7_FC_SCALE=0..1
+  LEFT_LEADER_J7_FV_SCALE=0..1 LEFT_FOLLOWER_J7_FV_SCALE=0..1
+  LEFT_LEADER_J7_FO_SCALE=0..1 LEFT_FOLLOWER_J7_FO_SCALE=0..1
+    Component scales apply only to the left J7: 0 disables, 1 keeps the official value.
+    Do not combine a J7_FO_SCALE variable with the corresponding absolute J7_FO variable.
+    For official-value isolation, set LEFT_J7_TUNING_PROFILE=official.
+    After isolation, J7_KP and component scales can be combined for independent impedance tuning.
+    Gravity/Fc/Fv/Fo scales do not change J1-J6, the gripper, or the right arm.
+  LEFT_LEADER_J7_FO=<Nm>  # optional; left leader J7 only, allowed range: -0.2..0.2
+  LEFT_FOLLOWER_J7_FO=<Nm>  # optional; left follower J7 only, allowed range: -0.2..0.2
+  J7_TRACE_SAMPLES=0..10000  # optional; capture first bilateral-control J7 cycles on the left
+  J7_TRACE_DIR=/absolute/path  # default: <repo>/<NAME>_j7_trace
+
+After this script starts, operate episodes manually from the printed UI URL
+or with curl: /start, /success or /fail, /quit. Do not use /arm/start or /arm/stop.
+EOF
+}
+
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+    usage
+    exit 0
+fi
+
+NUMBER_RE='^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]+)?$'
+validate_j7_kp_override() {
+    local name=$1
+    local value=$2
+    if [[ -n "$value" && ! "$value" =~ $NUMBER_RE ]]; then
+        echo "[ERROR] $name must be a numeric gain: $value" >&2
+        exit 1
+    fi
+    if [[ -n "$value" ]] &&
+        ! awk -v value="$value" 'BEGIN { exit !(value >= 1.0 && value <= 25.0) }'; then
+        echo "[ERROR] $name must be between 1.0 and 25.0: $value" >&2
+        exit 1
+    fi
+}
+validate_j7_component_scale() {
+    local name=$1
+    local value=$2
+    if [[ -n "$value" && ! "$value" =~ $NUMBER_RE ]]; then
+        echo "[ERROR] $name must be a numeric scale: $value" >&2
+        exit 1
+    fi
+    if [[ -n "$value" ]] &&
+        ! awk -v value="$value" 'BEGIN { exit !(value >= 0.0 && value <= 1.0) }'; then
+        echo "[ERROR] $name must be between 0.0 and 1.0: $value" >&2
+        exit 1
+    fi
+}
+validate_j7_fo_override() {
+    local name=$1
+    local value=$2
+    if [[ -n "$value" && ! "$value" =~ $NUMBER_RE ]]; then
+        echo "[ERROR] $name must be a numeric torque value in Nm: $value" >&2
+        exit 1
+    fi
+    if [[ -n "$value" ]] &&
+        ! awk -v value="$value" 'BEGIN { exit !(value >= -0.2 && value <= 0.2) }'; then
+        echo "[ERROR] $name must be between -0.2 and 0.2 Nm: $value" >&2
+        exit 1
+    fi
+}
+validate_home_setting() {
+    local name=$1
+    local value=$2
+    local min=$3
+    local max=$4
+    local unit=$5
+    if [[ ! "$value" =~ $NUMBER_RE ]]; then
+        echo "[ERROR] $name must be numeric: $value" >&2
+        exit 1
+    fi
+    if ! awk -v value="$value" -v min="$min" -v max="$max" \
+        'BEGIN { exit !(value >= min && value <= max) }'; then
+        echo "[ERROR] $name must be between $min and $max $unit: $value" >&2
+        exit 1
+    fi
+}
+validate_bool_setting() {
+    local name=$1
+    local value=$2
+    if [[ "$value" != "0" && "$value" != "1" ]]; then
+        echo "[ERROR] $name must be 0 or 1: $value" >&2
+        exit 1
+    fi
+}
+validate_home_setting HOME_J1_BACK_DEG "$HOME_J1_BACK_DEG" 0 30 degrees
+validate_home_setting HOME_J2_OUT_DEG "$HOME_J2_OUT_DEG" 0 30 degrees
+validate_home_setting HOME_J4_RAD "$HOME_J4_RAD" 0 2.443461 radians
+validate_j7_kp_override LEFT_LEADER_J7_KP "$LEFT_LEADER_J7_KP"
+validate_j7_kp_override LEFT_FOLLOWER_J7_KP "$LEFT_FOLLOWER_J7_KP"
+validate_j7_component_scale LEFT_LEADER_J7_GRAVITY_SCALE "$LEFT_LEADER_J7_GRAVITY_SCALE"
+validate_j7_component_scale LEFT_FOLLOWER_J7_GRAVITY_SCALE "$LEFT_FOLLOWER_J7_GRAVITY_SCALE"
+validate_j7_component_scale LEFT_LEADER_J7_FC_SCALE "$LEFT_LEADER_J7_FC_SCALE"
+validate_j7_component_scale LEFT_FOLLOWER_J7_FC_SCALE "$LEFT_FOLLOWER_J7_FC_SCALE"
+validate_j7_component_scale LEFT_LEADER_J7_FV_SCALE "$LEFT_LEADER_J7_FV_SCALE"
+validate_j7_component_scale LEFT_FOLLOWER_J7_FV_SCALE "$LEFT_FOLLOWER_J7_FV_SCALE"
+validate_j7_component_scale LEFT_LEADER_J7_FO_SCALE "$LEFT_LEADER_J7_FO_SCALE"
+validate_j7_component_scale LEFT_FOLLOWER_J7_FO_SCALE "$LEFT_FOLLOWER_J7_FO_SCALE"
+if [[ -n "$LEFT_LEADER_J7_FO_SCALE" && -n "$LEFT_LEADER_J7_FO" ]]; then
+    echo "[ERROR] Do not set both LEFT_LEADER_J7_FO_SCALE and LEFT_LEADER_J7_FO" >&2
+    exit 1
+fi
+if [[ -n "$LEFT_FOLLOWER_J7_FO_SCALE" && -n "$LEFT_FOLLOWER_J7_FO" ]]; then
+    echo "[ERROR] Do not set both LEFT_FOLLOWER_J7_FO_SCALE and LEFT_FOLLOWER_J7_FO" >&2
+    exit 1
+fi
+validate_j7_fo_override LEFT_LEADER_J7_FO "$LEFT_LEADER_J7_FO"
+validate_j7_fo_override LEFT_FOLLOWER_J7_FO "$LEFT_FOLLOWER_J7_FO"
+validate_bool_setting ENABLE_CAMERA_PREVIEW "$ENABLE_CAMERA_PREVIEW"
+validate_bool_setting ENABLE_RERUN_PREVIEW "$ENABLE_RERUN_PREVIEW"
+if [[ ! "$CAMERA_PREVIEW_FPS" =~ $NUMBER_RE ]] ||
+    ! awk -v value="$CAMERA_PREVIEW_FPS" 'BEGIN { exit !(value >= 1 && value <= 30) }'; then
+    echo "[ERROR] CAMERA_PREVIEW_FPS must be between 1 and 30: $CAMERA_PREVIEW_FPS" >&2
+    exit 1
+fi
+if [[ ! "$DORA_RERUN_VERSION" =~ ^[0-9]+([.][0-9]+){1,2}$ ]]; then
+    echo "[ERROR] DORA_RERUN_VERSION must be a numeric release such as 0.5.0: $DORA_RERUN_VERSION" >&2
+    exit 1
+fi
+if [[ ! "$RERUN_SDK_VERSION" =~ ^[0-9]+([.][0-9]+){1,2}$ ]]; then
+    echo "[ERROR] RERUN_SDK_VERSION must be a numeric release such as 0.33.1: $RERUN_SDK_VERSION" >&2
+    exit 1
+fi
+if [[ ! "$RERUN_SERVER_ADDR" =~ ^rerun\+http://[A-Za-z0-9._-]+:[0-9]+/proxy$ ]]; then
+    echo "[ERROR] RERUN_SERVER_ADDR must be a local Rerun proxy URL:" >&2
+    echo "        rerun+http://127.0.0.1:9876/proxy" >&2
+    exit 1
+fi
+if [[ ! "$J7_TRACE_SAMPLES" =~ ^[0-9]+$ ]] ||
+    ! awk -v value="$J7_TRACE_SAMPLES" 'BEGIN { exit !(value >= 0 && value <= 10000) }'; then
+    echo "[ERROR] J7_TRACE_SAMPLES must be an integer between 0 and 10000: $J7_TRACE_SAMPLES" >&2
+    exit 1
+fi
+J7_TRACE_SAMPLES=$((10#$J7_TRACE_SAMPLES))
+if [[ "$J7_TRACE_SAMPLES" != "0" && "$J7_TRACE_DIR" != /* ]]; then
+    echo "[ERROR] J7_TRACE_DIR must be an absolute path: $J7_TRACE_DIR" >&2
+    exit 1
+fi
+
+require_file() {
+    local path=$1
+    if [[ ! -e "$path" ]]; then
+        echo "[ERROR] Required path does not exist: $path" >&2
+        exit 1
+    fi
+}
+
+require_file "$DORA_REPO/apptainer/dora_openarm_exec.sh"
+require_file "$OPENARM_TELEOP_REPO/apptainer/run_bilateral.sh"
+require_file "$OPENARM_TELEOP_SIF"
+
+if [[ "$ENABLE_CAMERA" == "1" && "${OPENARM_SG_VIDEO_REEXEC:-0}" != "1" && "$(id -gn)" != "video" ]]; then
+    if id -nG | tr ' ' '\n' | grep -qx video && command -v sg >/dev/null 2>&1; then
+        echo "[INFO] Re-executing under primary group video for camera access."
+        export OPENARM_SG_VIDEO_REEXEC=1
+        exec sg video -c "$(printf '%q ' "$0" "$@")"
+    fi
+fi
+
+if [[ ${EUID:-$(id -u)} -eq 0 ]]; then
+    SUDO=()
+    SUDO_E=()
+else
+    SUDO=(sudo)
+    SUDO_E=(sudo -E)
+    echo "[INFO] Requesting sudo credentials once..."
+    sudo -v
+fi
+
+KEEPALIVE_PID=""
+if ((${#SUDO[@]})); then
+    while true; do
+        sudo -n true || exit
+        sleep 60
+    done 2>/dev/null &
+    KEEPALIVE_PID=$!
+fi
+
+is_tcp_port_free() {
+    local port=$1
+    python3 - "$port" <<'PYTCP'
+import socket
+import sys
+
+port = int(sys.argv[1])
+with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        sock.bind(("127.0.0.1", port))
+    except OSError:
+        raise SystemExit(1)
+PYTCP
+}
+
+is_udp_port_free() {
+    local port=$1
+    python3 - "$port" <<'PYUDP'
+import socket
+import sys
+
+port = int(sys.argv[1])
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+    try:
+        sock.bind(("127.0.0.1", port))
+    except OSError:
+        raise SystemExit(1)
+PYUDP
+}
+
+choose_ui_port() {
+    local port=$1
+    if [[ "$AUTO_PORT" == "1" ]]; then
+        while ! is_tcp_port_free "$port"; do
+            echo "[WARN] UI port $port is already in use; trying $((port + 1))" >&2
+            port=$((port + 1))
+        done
+        echo "$port"
+        return
+    fi
+
+    if ! is_tcp_port_free "$port"; then
+        echo "[ERROR] UI port $port is already in use." >&2
+        echo "        Stop the existing process or rerun with PORT=<free_port>." >&2
+        exit 1
+    fi
+    echo "$port"
+}
+
+validate_camera_name() {
+    local name=$1
+    if [[ ! "$name" =~ ^[A-Za-z][A-Za-z0-9_]*$ ]]; then
+        echo "[ERROR] Invalid camera name: $name" >&2
+        echo "        Use letters, numbers, and underscores. The first character must be a letter." >&2
+        exit 1
+    fi
+}
+
+join_camera_names_csv() {
+    local joined=""
+    local name
+    for name in "${CAMERA_NAMES[@]}"; do
+        if [[ -n "$joined" ]]; then
+            joined+=","
+        fi
+        joined+="$name"
+    done
+    printf '%s\n' "$joined"
+}
+
+parse_camera_config() {
+    CAMERA_NAMES=()
+    CAMERA_PATHS=()
+    CAMERA_NAMES_CSV=""
+
+    if [[ "$ENABLE_CAMERA" != "1" ]]; then
+        return
+    fi
+
+    if [[ -n "$CAMERA_MAP" ]]; then
+        local entries=()
+        local entry
+        IFS=',' read -r -a entries <<< "$CAMERA_MAP"
+        for entry in "${entries[@]}"; do
+            if [[ -z "$entry" ]]; then
+                continue
+            fi
+            if [[ "$entry" != *=* ]]; then
+                echo "[ERROR] Invalid CAMERA_MAP entry: $entry" >&2
+                echo "        Expected CAMERA_MAP=name=/dev/videoX,name2=/dev/videoY" >&2
+                exit 1
+            fi
+            local name=${entry%%=*}
+            local path=${entry#*=}
+            validate_camera_name "$name"
+            if [[ -z "$path" ]]; then
+                echo "[ERROR] Empty device path for camera: $name" >&2
+                exit 1
+            fi
+            CAMERA_NAMES+=("$name")
+            CAMERA_PATHS+=("$path")
+        done
+    else
+        validate_camera_name "$CAMERA_NAME"
+        CAMERA_NAMES+=("$CAMERA_NAME")
+        CAMERA_PATHS+=("$CAMERA_PATH")
+    fi
+
+    if ((${#CAMERA_NAMES[@]} == 0)); then
+        echo "[ERROR] ENABLE_CAMERA=1 but no cameras were configured." >&2
+        exit 1
+    fi
+
+    local seen_names=" "
+    local name
+    for name in "${CAMERA_NAMES[@]}"; do
+        if [[ "$seen_names" == *" $name "* ]]; then
+            echo "[ERROR] Duplicate camera name: $name" >&2
+            exit 1
+        fi
+        seen_names+="$name "
+    done
+
+    CAMERA_NAMES_CSV=$(join_camera_names_csv)
+    if [[ -z "$LEROBOT_CAMERA_NAMES" ]]; then
+        LEROBOT_CAMERA_NAMES="$CAMERA_NAMES_CSV"
+    fi
+}
+
+write_camera_dataflow() {
+    if [[ "$ENABLE_CAMERA" != "1" || "$DORA_DATAFLOW_EXPLICIT" == "1" ]]; then
+        return
+    fi
+
+    local output_path="$DORA_REPO/$DORA_DATAFLOW"
+    mkdir -p "$(dirname "$output_path")"
+
+    cat > "$output_path" <<YAML_HEAD
+# Generated by apptainer/run_openarm_teleop_udp_record.sh.
+# Record OpenArm telemetry emitted by openarm_teleop and configured V4L2 camera streams.
+# This dataflow does not open CAN interfaces and does not send arm commands.
+
+nodes:
+  - id: ui
+    build: pip install -e nodes/dora-openarm-data-collection-ui
+    path: dora-openarm-data-collection-ui
+    env:
+      METADATA_FILE: "metadata_d435.yaml"
+      AUTO_ARM_START: "no"
+      CAMERA_NAMES: "${CAMERA_NAMES_CSV}"
+      ENABLE_CAMERA_PREVIEW: "${ENABLE_CAMERA_PREVIEW}"
+      CAMERA_PREVIEW_FPS: "${CAMERA_PREVIEW_FPS}"
+    inputs:
+      tick: dora/timer/secs/1
+YAML_HEAD
+
+    local idx
+    for idx in "${!CAMERA_NAMES[@]}"; do
+        local name=${CAMERA_NAMES[$idx]}
+        local node_id="camera-${name//_/-}"
+        cat >> "$output_path" <<YAML
+      camera_${name}:
+        source: ${node_id}/image
+        queue_size: 1
+        queue_policy: drop_oldest
+YAML
+    done
+
+    cat >> "$output_path" <<'YAML_MID'
+    outputs:
+      - command
+      - arm_command
+
+  - id: quittable-tick-telemetry
+    build: pip install -e nodes/dora-openarm-quitter
+    path: dora-openarm-quitter
+    inputs:
+      command: ui/command
+      tick: dora/timer/millis/10
+    outputs:
+      - tick
+
+  - id: quittable-tick-camera
+    build: pip install -e nodes/dora-openarm-quitter
+    path: dora-openarm-quitter
+    inputs:
+      command: ui/command
+      tick: dora/timer/millis/33
+    outputs:
+      - tick
+
+  - id: teleop-right
+    build: pip install -e nodes/dora-openarm-teleop-udp
+    path: dora-openarm-teleop-udp
+    args: "--side right_arm --port 50100"
+    inputs:
+      command: ui/command
+      tick: quittable-tick-telemetry/tick
+    outputs:
+      - telemetry
+
+  - id: teleop-left
+    build: pip install -e nodes/dora-openarm-teleop-udp
+    path: dora-openarm-teleop-udp
+    args: "--side left_arm --port 50101"
+    inputs:
+      command: ui/command
+      tick: quittable-tick-telemetry/tick
+    outputs:
+      - telemetry
+
+YAML_MID
+
+    for idx in "${!CAMERA_NAMES[@]}"; do
+        local name=${CAMERA_NAMES[$idx]}
+        local path=${CAMERA_PATHS[$idx]}
+        local node_id="camera-${name//_/-}"
+        cat >> "$output_path" <<YAML
+  - id: ${node_id}
+    build: pip install -e nodes/dora-v4l2-camera
+    path: dora-v4l2-camera
+    args: "--path ${path} --image-width ${CAMERA_WIDTH} --image-height ${CAMERA_HEIGHT} --fps ${CAMERA_FPS} --fourcc ${CAMERA_FOURCC} --jpeg-quality ${CAMERA_JPEG_QUALITY}"
+    env:
+      ENCODING: "jpeg"
+    inputs:
+      tick: quittable-tick-camera/tick
+    outputs:
+      - image
+
+YAML
+    done
+
+    if [[ "$ENABLE_RERUN_PREVIEW" == "1" ]]; then
+        cat >> "$output_path" <<YAML
+  - id: rerun-preview
+    build: pip install "dora-rerun==${DORA_RERUN_VERSION}" "rerun-sdk==${RERUN_SDK_VERSION}"
+    path: dora-rerun
+    env:
+      OPERATING_MODE: CONNECT
+      RERUN_SERVER_ADDR: "${RERUN_SERVER_ADDR}"
+    inputs:
+YAML
+        for idx in "${!CAMERA_NAMES[@]}"; do
+            local name=${CAMERA_NAMES[$idx]}
+            local node_id="camera-${name//_/-}"
+            cat >> "$output_path" <<YAML
+      image_${name}:
+        source: ${node_id}/image
+        queue_size: 1
+        queue_policy: drop_oldest
+YAML
+        done
+        printf '\n' >> "$output_path"
+    fi
+
+    cat >> "$output_path" <<'YAML_RECORDER'
+  - id: recorder
+    build: pip install -e nodes/dora-openarm-dataset-recorder
+    path: dora-openarm-dataset-recorder
+    env:
+      METADATA_FILE: "metadata_d435.yaml"
+    inputs:
+      command: ui/command
+      arm_right_telemetry: teleop-right/telemetry
+      arm_left_telemetry: teleop-left/telemetry
+YAML_RECORDER
+
+    for idx in "${!CAMERA_NAMES[@]}"; do
+        local name=${CAMERA_NAMES[$idx]}
+        local node_id="camera-${name//_/-}"
+        cat >> "$output_path" <<YAML
+      camera_${name}: ${node_id}/image
+YAML
+    done
+
+    echo "[INFO] Generated camera dataflow: $DORA_DATAFLOW"
+}
+
+preflight_rerun_preview() {
+    if [[ "$ENABLE_RERUN_PREVIEW" != "1" ]]; then
+        return
+    fi
+    if [[ "$ENABLE_CAMERA" != "1" ]]; then
+        echo "[ERROR] ENABLE_RERUN_PREVIEW=1 requires ENABLE_CAMERA=1." >&2
+        exit 1
+    fi
+    if [[ "$DORA_DATAFLOW_EXPLICIT" == "1" ]]; then
+        echo "[ERROR] ENABLE_RERUN_PREVIEW is only applied to generated camera dataflows." >&2
+        echo "        Add dora-rerun to the explicit dataflow or omit DORA_DATAFLOW." >&2
+        exit 1
+    fi
+
+    if ! python3 - "$RERUN_SERVER_ADDR" <<'PYRERUN'
+import socket
+import sys
+from urllib.parse import urlparse
+
+endpoint = sys.argv[1].replace("rerun+http://", "http://", 1)
+parsed = urlparse(endpoint)
+try:
+    with socket.create_connection((parsed.hostname, parsed.port), timeout=1.0):
+        pass
+except (OSError, TypeError, ValueError) as error:
+    print(error, file=sys.stderr)
+    raise SystemExit(1)
+PYRERUN
+    then
+        local endpoint=${RERUN_SERVER_ADDR#*://}
+        local host_port=${endpoint%%/*}
+        local rerun_port=${host_port##*:}
+        echo "[ERROR] Rerun viewer is not listening at $RERUN_SERVER_ADDR." >&2
+        echo "        Start it first, for example:" >&2
+        echo "          ./apptainer/rerun_viewer.sh --port $rerun_port --memory-limit 512MB --server-memory-limit 256MB" >&2
+        exit 1
+    fi
+    echo "[INFO] Rerun viewer reachable at $RERUN_SERVER_ADDR"
+}
+
+build_rerun_preview_node() {
+    if [[ "$ENABLE_RERUN_PREVIEW" != "1" ]]; then
+        return
+    fi
+    echo "[INFO] Building optional Rerun preview node before starting the arms..."
+    echo "       The first build downloads the pinned Rerun SDK and can take several minutes."
+    (
+        cd "$DORA_REPO"
+        ./apptainer/dora_openarm_exec.sh dora build "$DORA_DATAFLOW"
+    )
+}
+
+grant_camera_acl() {
+    if [[ "$ENABLE_CAMERA" != "1" || "$GRANT_CAMERA_ACL" != "1" ]]; then
+        return
+    fi
+
+    if ! command -v setfacl >/dev/null 2>&1; then
+        echo "[WARN] setfacl is not available; camera access may fail inside Apptainer." >&2
+        return
+    fi
+
+    local camera_user
+    camera_user=${SUDO_USER:-$(id -un)}
+
+    local camera_devices=()
+    local dev_path
+    for dev_path in /dev/video* /dev/media*; do
+        if [[ -e "$dev_path" ]]; then
+            camera_devices+=("$dev_path")
+        fi
+    done
+
+    if ((${#camera_devices[@]} == 0)); then
+        echo "[WARN] No /dev/video* or /dev/media* devices found for camera ACL setup." >&2
+        return
+    fi
+
+    echo "[INFO] Granting $camera_user rw access to camera devices for Apptainer."
+    "${SUDO[@]}" setfacl -m "u:${camera_user}:rw" "${camera_devices[@]}"
+}
+
+preflight_camera() {
+    if [[ "$ENABLE_CAMERA" != "1" ]]; then
+        return
+    fi
+
+    require_file "$DORA_REPO/tools/probe_v4l2_camera.py"
+
+    local dora_dev_env=()
+    if [[ "$DORA_RECORDER_BIND_DEV" == "1" ]]; then
+        dora_dev_env=(env DORA_OPENARM_BIND_DEV=1)
+    else
+        dora_dev_env=(env -u DORA_OPENARM_BIND_DEV)
+    fi
+
+    local idx
+    for idx in "${!CAMERA_NAMES[@]}"; do
+        local name=${CAMERA_NAMES[$idx]}
+        local path=${CAMERA_PATHS[$idx]}
+
+        if [[ "$path" == "auto" ]]; then
+            if ((${#CAMERA_NAMES[@]} > 1)); then
+                echo "[ERROR] CAMERA_MAP with multiple cameras cannot use auto path: $name=auto" >&2
+                exit 1
+            fi
+            echo "[INFO] Auto-detecting readable V4L2 camera for '$name' before starting arms..."
+            local selected_path
+            if ! selected_path=$(
+                cd "$DORA_REPO" && "${dora_dev_env[@]}" ./apptainer/dora_openarm_exec.sh \
+                    python tools/probe_v4l2_camera.py \
+                        --auto \
+                        --print-path \
+                        --width "$CAMERA_WIDTH" \
+                        --height "$CAMERA_HEIGHT" \
+                        --fps "$CAMERA_FPS" \
+                        --fourcc "$CAMERA_FOURCC" \
+                        --attempts 10
+            ); then
+                echo "[ERROR] No readable camera was found for '$name'. Aborting before CAN/arm startup." >&2
+                exit 1
+            fi
+            path=$(printf '%s\n' "$selected_path" | tail -n 1)
+            CAMERA_PATHS[$idx]="$path"
+            CAMERA_PATH="$path"
+            echo "[INFO] Auto-selected camera '$name' path=$path"
+            continue
+        fi
+
+        if [[ ! -e "$path" ]]; then
+            echo "[ERROR] Camera '$name' path does not exist: $path" >&2
+            echo "        Check /dev/video* or /dev/v4l/by-id/." >&2
+            exit 1
+        fi
+
+        echo "[INFO] Checking camera '$name' capture before starting arms: $path"
+        if ! (
+            cd "$DORA_REPO" && "${dora_dev_env[@]}" ./apptainer/dora_openarm_exec.sh \
+                python tools/probe_v4l2_camera.py \
+                    --path "$path" \
+                    --width "$CAMERA_WIDTH" \
+                    --height "$CAMERA_HEIGHT" \
+                    --fps "$CAMERA_FPS" \
+                    --fourcc "$CAMERA_FOURCC" \
+                    --attempts 10
+        ); then
+            echo "[ERROR] Camera preflight failed for '$name'. Aborting before CAN/arm startup." >&2
+            echo "        Use CAMERA_MAP=${name}=/dev/video4 or omit CAMERA_PATH for single-camera auto-detect." >&2
+            exit 1
+        fi
+    done
+
+    if ((${#CAMERA_PATHS[@]} > 0)); then
+        CAMERA_PATH=${CAMERA_PATHS[0]}
+    fi
+}
+cleanup_stale_udp_receivers() {
+    if [[ "$CLEANUP_STALE_DORA" != "1" ]]; then
+        return
+    fi
+
+    mapfile -t stale_pids < <(
+        ps -eo pid=,ppid=,cmd= | awk '
+            $2 == 1 && /dora-openarm-teleop-udp/ && /--port 5010[01]/ { print $1 }
+        '
+    )
+
+    if ((${#stale_pids[@]} == 0)); then
+        return
+    fi
+
+    echo "[WARN] Stopping stale orphan dora-openarm-teleop-udp process(es): ${stale_pids[*]}"
+    "${SUDO[@]}" kill -TERM "${stale_pids[@]}" 2>/dev/null || true
+    sleep 1
+
+    local still_running=()
+    for pid in "${stale_pids[@]}"; do
+        if "${SUDO[@]}" kill -0 "$pid" 2>/dev/null; then
+            still_running+=("$pid")
+        fi
+    done
+
+    if ((${#still_running[@]})); then
+        "${SUDO[@]}" kill -KILL "${still_running[@]}" 2>/dev/null || true
+        sleep 1
+    fi
+}
+
+parse_camera_config
+grant_camera_acl
+preflight_camera
+preflight_rerun_preview
+write_camera_dataflow
+build_rerun_preview_node
+require_file "$DORA_REPO/$DORA_DATAFLOW"
+cleanup_stale_udp_receivers
+
+PORT=$(choose_ui_port "$PORT")
+
+for telemetry_port in 50100 50101; do
+    if ! is_udp_port_free "$telemetry_port"; then
+        echo "[ERROR] UDP telemetry port $telemetry_port is already in use." >&2
+        echo "        A previous dora recorder may still be running. Stop it before retrying." >&2
+        exit 1
+    fi
+done
+
+PIDS=()
+NAMES=()
+CLEANING_UP=0
+
+dora_path_arg() {
+    local path=$1
+    if [[ "$path" == "$DORA_REPO"/* ]]; then
+        printf '%s\n' "${path#$DORA_REPO/}"
+    else
+        printf '%s\n' "$path"
+    fi
+}
+
+read_lerobot_total_episodes() {
+    local output_root=$1
+    python3 - "$DORA_REPO/$output_root/meta/info.json" <<'PYINFO'
+import json
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+with path.open(encoding="utf-8") as f:
+    info = json.load(f)
+print(int(info["total_episodes"]))
+PYINFO
+}
+
+generate_lerobot_viz() {
+    local repo_id=$1
+    local output_root=$2
+    local viz_output_dir=$3
+    local label=$4
+
+    if [[ "$AUTO_GENERATE_LEROBOT_VIZ" != "1" ]]; then
+        echo "[INFO] Skipping $label LeRobot .rrd generation because AUTO_GENERATE_LEROBOT_VIZ=$AUTO_GENERATE_LEROBOT_VIZ"
+        return 0
+    fi
+
+    if [[ ! -f "$DORA_REPO/$output_root/meta/info.json" ]]; then
+        echo "[INFO] No $label LeRobotDataset was created; skipping .rrd generation."
+        return 0
+    fi
+
+    local total_episodes
+    if ! total_episodes=$(read_lerobot_total_episodes "$output_root"); then
+        echo "[ERROR] Failed to read LeRobot episode count: $output_root" >&2
+        return 1
+    fi
+    if [[ "$total_episodes" -le 0 ]]; then
+        echo "[INFO] $label LeRobotDataset has no episodes; skipping .rrd generation."
+        return 0
+    fi
+
+    echo "[INFO] Generating $label LeRobot/Rerun .rrd files..."
+    echo "       output=$viz_output_dir"
+    for ((episode_index = 0; episode_index < total_episodes; episode_index++)); do
+        echo "[INFO] Generating $label .rrd for episode $episode_index/$((total_episodes - 1))"
+        if ! (
+            cd "$DORA_REPO" && ./apptainer/lerobot_dataset_viz.sh \
+                --repo-id "$repo_id" \
+                --root "$output_root" \
+                --episode-index "$episode_index" \
+                --save 1 \
+                --output-dir "$viz_output_dir" \
+                --batch-size "$LEROBOT_VIZ_BATCH_SIZE" \
+                --num-workers "$LEROBOT_VIZ_NUM_WORKERS"
+        ); then
+            return 1
+        fi
+    done
+}
+
+convert_lerobot_outcome() {
+    local outcome=$1
+    local repo_id=$2
+    local output_root=$3
+    local viz_output_dir=$4
+    local label=$5
+
+    local convert_args=(
+        "$source_root"
+        --output-root "$output_root"
+        --repo-id "$repo_id"
+        --fps "$LEROBOT_FPS"
+        --episode-outcome "$outcome"
+        --allow-empty
+    )
+    if [[ "$ENABLE_CAMERA" == "1" && -n "$LEROBOT_CAMERA_NAMES" ]]; then
+        convert_args+=(--camera-names "$LEROBOT_CAMERA_NAMES")
+    fi
+    if [[ "$LEROBOT_OVERWRITE" == "1" ]]; then
+        convert_args+=(--overwrite)
+    fi
+
+    echo "[INFO] Converting $label OpenArmDataset episodes to LeRobotDataset..."
+    echo "       outcome=$outcome"
+    echo "       source=$source_root"
+    echo "       output=$output_root"
+    echo "       repo_id=$repo_id"
+    if ! (cd "$DORA_REPO" && ./apptainer/convert_openarm_to_lerobot.sh "${convert_args[@]}"); then
+        return 1
+    fi
+
+    generate_lerobot_viz "$repo_id" "$output_root" "$viz_output_dir" "$label"
+}
+
+run_lerobot_postprocess() {
+    if [[ "$AUTO_CONVERT_LEROBOT" != "1" ]]; then
+        echo "[INFO] Skipping LeRobot conversion because AUTO_CONVERT_LEROBOT=$AUTO_CONVERT_LEROBOT"
+        return 0
+    fi
+
+    require_file "$DORA_REPO/apptainer/convert_openarm_to_lerobot.sh"
+    require_file "$DORA_REPO/apptainer/lerobot_dataset_viz.sh"
+
+    local source_root
+    source_root=$(dora_path_arg "$NAME")
+
+    if [[ ! -d "$DORA_REPO/$source_root" ]]; then
+        echo "[ERROR] OpenArm dataset was not found: $DORA_REPO/$source_root" >&2
+        return 1
+    fi
+
+    if [[ "$LEROBOT_SPLIT_OUTCOMES" == "1" ]]; then
+        convert_lerobot_outcome \
+            success \
+            "$LEROBOT_SUCCESS_REPO_ID" \
+            "$(dora_path_arg "$LEROBOT_SUCCESS_OUTPUT_ROOT")" \
+            "$(dora_path_arg "$LEROBOT_SUCCESS_VIZ_OUTPUT_DIR")" \
+            success || return 1
+        convert_lerobot_outcome \
+            fail \
+            "$LEROBOT_FAIL_REPO_ID" \
+            "$(dora_path_arg "$LEROBOT_FAIL_OUTPUT_ROOT")" \
+            "$(dora_path_arg "$LEROBOT_FAIL_VIZ_OUTPUT_DIR")" \
+            fail || return 1
+    else
+        convert_lerobot_outcome \
+            "$LEROBOT_EPISODE_OUTCOME" \
+            "$LEROBOT_REPO_ID" \
+            "$(dora_path_arg "$LEROBOT_OUTPUT_ROOT")" \
+            "$(dora_path_arg "$LEROBOT_VIZ_OUTPUT_DIR")" \
+            "$LEROBOT_EPISODE_OUTCOME" || return 1
+    fi
+
+    echo "[INFO] LeRobot postprocess complete."
+}
+
+start_bg() {
+    local label=$1
+    shift
+    echo "[INFO] Starting $label..."
+    "$@" &
+    local pid=$!
+    PIDS+=("$pid")
+    NAMES+=("$label")
+    echo "[INFO] $label pid=$pid"
+}
+
+stop_children() {
+    if [[ $CLEANING_UP -eq 1 ]]; then
+        return
+    fi
+    CLEANING_UP=1
+
+    echo "[INFO] Stopping child processes..."
+    for pid in "${PIDS[@]}"; do
+        if kill -0 "$pid" 2>/dev/null; then
+            kill -INT "$pid" 2>/dev/null || true
+        fi
+    done
+
+    sleep 2
+
+    for pid in "${PIDS[@]}"; do
+        if kill -0 "$pid" 2>/dev/null; then
+            kill -TERM "$pid" 2>/dev/null || true
+        fi
+    done
+
+    for pid in "${PIDS[@]}"; do
+        wait "$pid" 2>/dev/null || true
+    done
+
+    if [[ -n "$KEEPALIVE_PID" ]]; then
+        kill "$KEEPALIVE_PID" 2>/dev/null || true
+        wait "$KEEPALIVE_PID" 2>/dev/null || true
+    fi
+}
+
+on_signal() {
+    echo
+    echo "[INFO] Signal received."
+    stop_children
+    exit 130
+}
+
+trap on_signal INT TERM
+trap stop_children EXIT
+
+if [[ "$CONFIGURE_CAN" == "1" ]]; then
+    echo "[INFO] Configuring CAN interfaces: $CAN_IFACES"
+    read -r -a can_ifaces <<< "$CAN_IFACES"
+    for iface in "${can_ifaces[@]}"; do
+        "${SUDO[@]}" "$DORA_REPO/apptainer/dora_openarm_exec.sh" \
+            openarm-can-cli -i "$iface" can_configure
+    done
+else
+    echo "[INFO] Skipping CAN configuration because CONFIGURE_CAN=$CONFIGURE_CAN"
+fi
+J7_TRACE_APPTAINER_ARGS="--env 'OPENARM_J7_TRACE_SAMPLES=$J7_TRACE_SAMPLES'"
+if [[ "$J7_TRACE_SAMPLES" != "0" ]]; then
+    mkdir -p "$J7_TRACE_DIR"
+    J7_TRACE_APPTAINER_ARGS+=" --env 'OPENARM_J7_TRACE_DIR=/workspace/j7_trace' --bind '$J7_TRACE_DIR':/workspace/j7_trace"
+fi
+
+echo "[INFO] Dataset NAME=$NAME"
+echo "[INFO] Dataflow=$DORA_DATAFLOW"
+echo "[INFO] UI URL=http://127.0.0.1:$PORT"
+if [[ "$ENABLE_CAMERA" == "1" ]]; then
+    echo "[INFO] Cameras enabled: size=${CAMERA_WIDTH}x${CAMERA_HEIGHT} fps=$CAMERA_FPS fourcc=$CAMERA_FOURCC jpeg_quality=$CAMERA_JPEG_QUALITY"
+    echo "[INFO] Browser camera preview: enabled=$ENABLE_CAMERA_PREVIEW fps=$CAMERA_PREVIEW_FPS"
+    for idx in "${!CAMERA_NAMES[@]}"; do
+        echo "       ${CAMERA_NAMES[$idx]}=${CAMERA_PATHS[$idx]}"
+    done
+fi
+if [[ "$ENABLE_RERUN_PREVIEW" == "1" ]]; then
+    echo "[WARN] Optional Rerun preview enabled: server=$RERUN_SERVER_ADDR node=dora-rerun@$DORA_RERUN_VERSION"
+    echo "       Rerun retains temporal frames; keep the viewer memory limit bounded."
+fi
+echo "[INFO] CAN mapping:"
+echo "       right: leader=$RIGHT_LEADER_CAN follower=$RIGHT_FOLLOWER_CAN telemetry_udp=50100"
+echo "       left : leader=$LEFT_LEADER_CAN follower=$LEFT_FOLLOWER_CAN telemetry_udp=50101"
+echo "[INFO] Home position: J1=${HOME_J1_BACK_DEG} deg backward, J2=${HOME_J2_OUT_DEG} deg outward, J4=${HOME_J4_RAD} rad"
+echo "[INFO] Left J7 tuning profile: $LEFT_J7_TUNING_PROFILE"
+if [[ -n "$LEFT_LEADER_J7_KP" ]]; then
+    echo "[WARN] Left leader J7 Kp override: $LEFT_LEADER_J7_KP (official: 25.0)"
+else
+    echo "[INFO] Left leader J7 Kp: official value (25.0)"
+fi
+if [[ -n "$LEFT_FOLLOWER_J7_KP" ]]; then
+    echo "[WARN] Left follower J7 Kp override: $LEFT_FOLLOWER_J7_KP (official: 25.0)"
+else
+    echo "[INFO] Left follower J7 Kp: official value (25.0)"
+fi
+log_j7_component_scale() {
+    local role=$1
+    local component=$2
+    local value=$3
+    if [[ -n "$value" ]]; then
+        echo "[WARN] Left $role J7 $component scale: $value (0 disables, 1 keeps official)"
+    fi
+}
+log_j7_component_scale leader gravity "$LEFT_LEADER_J7_GRAVITY_SCALE"
+log_j7_component_scale follower gravity "$LEFT_FOLLOWER_J7_GRAVITY_SCALE"
+log_j7_component_scale leader Fc "$LEFT_LEADER_J7_FC_SCALE"
+log_j7_component_scale follower Fc "$LEFT_FOLLOWER_J7_FC_SCALE"
+log_j7_component_scale leader Fv "$LEFT_LEADER_J7_FV_SCALE"
+log_j7_component_scale follower Fv "$LEFT_FOLLOWER_J7_FV_SCALE"
+log_j7_component_scale leader Fo "$LEFT_LEADER_J7_FO_SCALE"
+log_j7_component_scale follower Fo "$LEFT_FOLLOWER_J7_FO_SCALE"
+log_j7_fo_setting() {
+    local role=$1
+    local scale=$2
+    local absolute=$3
+    if [[ -n "$absolute" ]]; then
+        echo "[WARN] Left $role J7 Fo override: $absolute Nm (official: -0.059 Nm)"
+    elif [[ -n "$scale" ]]; then
+        local effective
+        effective=$(awk -v scale="$scale" 'BEGIN { value = -0.059 * scale; if (value == 0) value = 0; printf "%.9g", value }')
+        echo "[WARN] Effective left $role J7 Fo: $effective Nm (official -0.059 Nm * scale $scale)"
+    else
+        echo "[INFO] Left $role J7 Fo: official value (-0.059 Nm)"
+    fi
+}
+log_j7_fo_setting leader "$LEFT_LEADER_J7_FO_SCALE" "$LEFT_LEADER_J7_FO"
+log_j7_fo_setting follower "$LEFT_FOLLOWER_J7_FO_SCALE" "$LEFT_FOLLOWER_J7_FO"
+if [[ "$J7_TRACE_SAMPLES" != "0" ]]; then
+    echo "[WARN] Left J7 startup trace: samples=$J7_TRACE_SAMPLES"
+    echo "       host directory=$J7_TRACE_DIR"
+    echo "       leader file=left_arm_leader_j7_startup.csv"
+    echo "       follower file=left_arm_follower_j7_startup.csv"
+else
+    echo "[INFO] Left J7 startup trace: disabled"
+fi
+
+start_bg "openarm_teleop right" \
+    bash -lc "cd '$OPENARM_TELEOP_REPO' && exec ${SUDO[*]} apptainer exec --env 'OPENARM_HOME_J1_BACK_DEG=$HOME_J1_BACK_DEG' --env 'OPENARM_HOME_J2_OUT_DEG=$HOME_J2_OUT_DEG' --env 'OPENARM_HOME_J4_RAD=$HOME_J4_RAD' --env 'OPENARM_J7_TRACE_SAMPLES=0' --bind '$OPENARM_TELEOP_REPO':/workspace/openarm_teleop '$OPENARM_TELEOP_SIF' /workspace/openarm_teleop/apptainer/run_bilateral.sh right_arm '$RIGHT_LEADER_CAN' '$RIGHT_FOLLOWER_CAN'"
+
+sleep "$START_DELAY_SEC"
+
+start_bg "openarm_teleop left" \
+    bash -lc "cd '$OPENARM_TELEOP_REPO' && exec ${SUDO[*]} apptainer exec $J7_TRACE_APPTAINER_ARGS --env 'OPENARM_HOME_J1_BACK_DEG=$HOME_J1_BACK_DEG' --env 'OPENARM_HOME_J2_OUT_DEG=$HOME_J2_OUT_DEG' --env 'OPENARM_HOME_J4_RAD=$HOME_J4_RAD' --env 'OPENARM_LEFT_LEADER_J7_KP=$LEFT_LEADER_J7_KP' --env 'OPENARM_LEFT_FOLLOWER_J7_KP=$LEFT_FOLLOWER_J7_KP' --env 'OPENARM_LEFT_LEADER_J7_GRAVITY_SCALE=$LEFT_LEADER_J7_GRAVITY_SCALE' --env 'OPENARM_LEFT_FOLLOWER_J7_GRAVITY_SCALE=$LEFT_FOLLOWER_J7_GRAVITY_SCALE' --env 'OPENARM_LEFT_LEADER_J7_FC_SCALE=$LEFT_LEADER_J7_FC_SCALE' --env 'OPENARM_LEFT_FOLLOWER_J7_FC_SCALE=$LEFT_FOLLOWER_J7_FC_SCALE' --env 'OPENARM_LEFT_LEADER_J7_FV_SCALE=$LEFT_LEADER_J7_FV_SCALE' --env 'OPENARM_LEFT_FOLLOWER_J7_FV_SCALE=$LEFT_FOLLOWER_J7_FV_SCALE' --env 'OPENARM_LEFT_LEADER_J7_FO_SCALE=$LEFT_LEADER_J7_FO_SCALE' --env 'OPENARM_LEFT_FOLLOWER_J7_FO_SCALE=$LEFT_FOLLOWER_J7_FO_SCALE' --env 'OPENARM_LEFT_LEADER_J7_FO=$LEFT_LEADER_J7_FO' --env 'OPENARM_LEFT_FOLLOWER_J7_FO=$LEFT_FOLLOWER_J7_FO' --bind '$OPENARM_TELEOP_REPO':/workspace/openarm_teleop '$OPENARM_TELEOP_SIF' /workspace/openarm_teleop/apptainer/run_bilateral.sh left_arm '$LEFT_LEADER_CAN' '$LEFT_FOLLOWER_CAN'"
+
+sleep "$START_DELAY_SEC"
+
+start_bg "dora UDP recorder" \
+    bash -lc "cd '$DORA_REPO' && export NAME='$NAME' PORT='$PORT' IMAGE_WIDTH='$CAMERA_WIDTH' IMAGE_HEIGHT='$CAMERA_HEIGHT' CAMERA_FPS='$CAMERA_FPS' CAMERA_FOURCC='$CAMERA_FOURCC' JPEG_QUALITY='$CAMERA_JPEG_QUALITY'; if [[ '$DORA_RECORDER_BIND_DEV' == '1' ]]; then export DORA_OPENARM_BIND_DEV=1; else unset DORA_OPENARM_BIND_DEV; fi; if [[ '$DORA_RECORDER_WITH_SUDO' == '1' ]]; then exec ${SUDO_E[*]} ./apptainer/dora_openarm_exec.sh dora run '$DORA_DATAFLOW'; else exec ./apptainer/dora_openarm_exec.sh dora run '$DORA_DATAFLOW'; fi"
+
+DORA_PID=${PIDS[-1]}
+
+echo "[INFO] Batch startup complete."
+echo "[INFO] Manual episode controls:"
+echo "       curl -X POST http://127.0.0.1:$PORT/start"
+echo "       curl -X POST http://127.0.0.1:$PORT/success"
+echo "       curl -X POST http://127.0.0.1:$PORT/quit"
+echo "[INFO] Waiting for dora recorder to finish. /quit will stop the batch."
+
+set +e
+wait "$DORA_PID"
+DORA_STATUS=$?
+set -e
+
+echo "[INFO] Dora recorder exited with status $DORA_STATUS."
+stop_children
+
+POSTPROCESS_STATUS=0
+if [[ "$DORA_STATUS" -eq 0 ]]; then
+    set +e
+    run_lerobot_postprocess
+    POSTPROCESS_STATUS=$?
+    set -e
+    if [[ "$POSTPROCESS_STATUS" -ne 0 ]]; then
+        echo "[ERROR] LeRobot postprocess failed with status $POSTPROCESS_STATUS." >&2
+        exit "$POSTPROCESS_STATUS"
+    fi
+else
+    echo "[WARN] Skipping LeRobot postprocess because Dora recorder failed." >&2
+fi
+
+exit "$DORA_STATUS"

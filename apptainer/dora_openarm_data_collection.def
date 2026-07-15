@@ -1,0 +1,108 @@
+Bootstrap: docker
+From: ubuntu:24.04
+
+%labels
+    Author OpenArm Data Collection
+    Description "Dora OpenArm data collection runtime with OpenArm CAN tooling, cameras, MuJoCo runtime libraries, and uv"
+
+%environment
+    export DEBIAN_FRONTEND=noninteractive
+    export DORA_OPENARM_DATA_COLLECTION_DIR=/workspace/dora-openarm-data-collection
+    export DORA_OPENARM_VENV=/workspace/dora-openarm-data-collection/.venv
+    export MUJOCO_GL=egl
+    export PYTHONDONTWRITEBYTECODE=1
+    export UV_LINK_MODE=copy
+    export UV_PROJECT_ENVIRONMENT=/workspace/dora-openarm-data-collection/.venv
+    export PATH=/workspace/dora-openarm-data-collection/.venv/bin:/usr/local/bin:$PATH
+
+%post
+    set -eux
+    export DEBIAN_FRONTEND=noninteractive
+
+    apt-get update
+    apt-get install -y --no-install-recommends \
+        build-essential \
+        ca-certificates \
+        can-utils \
+        cmake \
+        curl \
+        ffmpeg \
+        git \
+        gnupg \
+        iproute2 \
+        kmod \
+        libegl1 \
+        libegl1-mesa-dev \
+        libgeos-dev \
+        libgl1 \
+        libglib2.0-0 \
+        libglfw3 \
+        libglew2.2 \
+        libosmesa6 \
+        libusb-1.0-0-dev \
+        libx11-6 \
+        libxcursor1 \
+        libxi6 \
+        libxinerama1 \
+        lsb-release \
+        ninja-build \
+        patchelf \
+        pciutils \
+        pkg-config \
+        portaudio19-dev \
+        python3-launchpadlib \
+        python3-pip \
+        python3.12 \
+        python3.12-dev \
+        python3.12-venv \
+        software-properties-common \
+        speech-dispatcher \
+        sudo \
+        udev \
+        usbutils \
+        v4l-utils \
+        xvfb
+
+    add-apt-repository -y universe
+    add-apt-repository -y ppa:openarm/main
+    apt-get update
+    apt-get install -y --no-install-recommends \
+        libopenarm-can-dev \
+        openarm-can-utils
+
+    curl -LsSf https://astral.sh/uv/install.sh | sh
+    install -m 0755 /root/.local/bin/uv /usr/local/bin/uv
+    if [ -f /root/.local/bin/uvx ]; then
+        install -m 0755 /root/.local/bin/uvx /usr/local/bin/uvx
+    fi
+    ln -sf /usr/bin/python3.12 /usr/local/bin/python
+    ln -sf /usr/bin/python3.12 /usr/local/bin/python3
+
+    cat >/usr/local/bin/dora-openarm-entrypoint <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+
+: "${DORA_OPENARM_VENV:=/workspace/dora-openarm-data-collection/.venv}"
+
+if [ "${DORA_OPENARM_AUTO_VENV:-1}" != "0" ] && [ ! -x "${DORA_OPENARM_VENV}/bin/python" ]; then
+    python3 -m venv "${DORA_OPENARM_VENV}"
+fi
+
+if [ -f "${DORA_OPENARM_VENV}/bin/activate" ]; then
+    # shellcheck source=/dev/null
+    . "${DORA_OPENARM_VENV}/bin/activate"
+fi
+
+exec "$@"
+EOF
+    chmod 0755 /usr/local/bin/dora-openarm-entrypoint
+
+    mkdir -p /workspace/dora-openarm-data-collection
+    apt-get clean
+    rm -rf /var/lib/apt/lists/* /root/.cache /root/.local
+
+%runscript
+    if [ "$#" -eq 0 ]; then
+        exec /usr/local/bin/dora-openarm-entrypoint /bin/bash
+    fi
+    exec /usr/local/bin/dora-openarm-entrypoint "$@"
