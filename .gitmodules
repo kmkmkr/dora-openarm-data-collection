@@ -1,6 +1,7 @@
 [submodule "nodes/dora-openarm-data-collection-ui"]
 	path = nodes/dora-openarm-data-collection-ui
-	url = https://github.com/enactic/dora-openarm-data-collection-ui.git
+	url = https://github.com/kmkmkr/dora-openarm-data-collection-ui.git
+	branch = kadokawa-openarm
 [submodule "nodes/dora-openarm-quitter"]
 	path = nodes/dora-openarm-quitter
 	url = https://github.com/enactic/dora-openarm-quitter.git
@@ -15,7 +16,8 @@
 	url = https://github.com/enactic/dora-openarm-dummy-camera.git
 [submodule "nodes/dora-openarm-dataset-recorder"]
 	path = nodes/dora-openarm-dataset-recorder
-	url = https://github.com/enactic/dora-openarm-dataset-recorder.git
+	url = https://github.com/kmkmkr/dora-openarm-dataset-recorder.git
+	branch = kadokawa-openarm
 [submodule "nodes/dora-openarm"]
 	path = nodes/dora-openarm
 	url = https://github.com/enactic/dora-openarm.git
