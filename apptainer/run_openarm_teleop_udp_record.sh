@@ -49,6 +49,7 @@ CAMERA_PATHS=()
 CAMERA_NAMES_CSV=""
 LEROBOT_CAMERA_NAMES=${LEROBOT_CAMERA_NAMES:-}
 CONFIGURE_CAN=${CONFIGURE_CAN:-1}
+USE_SUDO=${USE_SUDO:-1}
 START_DELAY_SEC=${START_DELAY_SEC:-2}
 PORT=${PORT:-8000}
 AUTO_PORT=${AUTO_PORT:-1}
@@ -61,6 +62,7 @@ AUTO_GENERATE_LEROBOT_VIZ=${AUTO_GENERATE_LEROBOT_VIZ:-1}
 LEROBOT_SPLIT_OUTCOMES=${LEROBOT_SPLIT_OUTCOMES:-1}
 LEROBOT_EPISODE_OUTCOME=${LEROBOT_EPISODE_OUTCOME:-success}
 LEROBOT_REPO_ID=${LEROBOT_REPO_ID:-local/$NAME}
+LEROBOT_ROBOT_TYPE=${LEROBOT_ROBOT_TYPE:-bi_openarm_follower}
 LEROBOT_OUTPUT_ROOT=${LEROBOT_OUTPUT_ROOT:-${NAME}_lerobot}
 LEROBOT_VIZ_OUTPUT_DIR=${LEROBOT_VIZ_OUTPUT_DIR:-${NAME}_lerobot_viz}
 LEROBOT_SUCCESS_REPO_ID=${LEROBOT_SUCCESS_REPO_ID:-${LEROBOT_REPO_ID}_success}
@@ -73,16 +75,24 @@ LEROBOT_FPS=${LEROBOT_FPS:-30}
 LEROBOT_VIZ_BATCH_SIZE=${LEROBOT_VIZ_BATCH_SIZE:-64}
 LEROBOT_VIZ_NUM_WORKERS=${LEROBOT_VIZ_NUM_WORKERS:-0}
 LEROBOT_OVERWRITE=${LEROBOT_OVERWRITE:-1}
+LEROBOT_SOURCE_CONTRACT_POLICY=${LEROBOT_SOURCE_CONTRACT_POLICY:-error}
+LEROBOT_LIMIT_POLICY=${LEROBOT_LIMIT_POLICY:-warn}
+LEROBOT_LIMIT_TOLERANCE_DEG=${LEROBOT_LIMIT_TOLERANCE_DEG:-0.5}
 
 RIGHT_LEADER_CAN=${RIGHT_LEADER_CAN:-can0}
 LEFT_LEADER_CAN=${LEFT_LEADER_CAN:-can1}
 RIGHT_FOLLOWER_CAN=${RIGHT_FOLLOWER_CAN:-can2}
 LEFT_FOLLOWER_CAN=${LEFT_FOLLOWER_CAN:-can3}
-HOME_J1_BACK_DEG=${HOME_J1_BACK_DEG:-15}
-HOME_J2_OUT_DEG=${HOME_J2_OUT_DEG:-15}
+HOME_J1_BACK_DEG=${HOME_J1_BACK_DEG:-0}
+HOME_J2_OUT_DEG=${HOME_J2_OUT_DEG:-0}
 HOME_J4_RAD=${HOME_J4_RAD:-0}
-LEFT_J7_TUNING_PROFILE=${LEFT_J7_TUNING_PROFILE:-validated}
-case "$LEFT_J7_TUNING_PROFILE" in
+if [[ -n "${J7_TUNING_PROFILE+x}" && -n "${LEFT_J7_TUNING_PROFILE+x}" &&
+      "$J7_TUNING_PROFILE" != "$LEFT_J7_TUNING_PROFILE" ]]; then
+    echo "[ERROR] J7_TUNING_PROFILE and legacy LEFT_J7_TUNING_PROFILE disagree" >&2
+    exit 1
+fi
+J7_TUNING_PROFILE=${J7_TUNING_PROFILE:-${LEFT_J7_TUNING_PROFILE:-validated}}
+case "$J7_TUNING_PROFILE" in
     validated)
         DEFAULT_LEFT_LEADER_J7_KP=20.0
         DEFAULT_LEFT_FOLLOWER_J7_KP=
@@ -108,13 +118,15 @@ case "$LEFT_J7_TUNING_PROFILE" in
         DEFAULT_LEFT_FOLLOWER_J7_FO_SCALE=
         ;;
     *)
-        echo "[ERROR] LEFT_J7_TUNING_PROFILE must be validated or official: $LEFT_J7_TUNING_PROFILE" >&2
+        echo "[ERROR] J7_TUNING_PROFILE must be validated or official: $J7_TUNING_PROFILE" >&2
         exit 1
         ;;
 esac
 
 LEFT_LEADER_J7_FO_SCALE_WAS_SET=${LEFT_LEADER_J7_FO_SCALE+x}
 LEFT_FOLLOWER_J7_FO_SCALE_WAS_SET=${LEFT_FOLLOWER_J7_FO_SCALE+x}
+RIGHT_LEADER_J7_FO_SCALE_WAS_SET=${RIGHT_LEADER_J7_FO_SCALE+x}
+RIGHT_FOLLOWER_J7_FO_SCALE_WAS_SET=${RIGHT_FOLLOWER_J7_FO_SCALE+x}
 LEFT_LEADER_J7_KP=${LEFT_LEADER_J7_KP-$DEFAULT_LEFT_LEADER_J7_KP}
 LEFT_FOLLOWER_J7_KP=${LEFT_FOLLOWER_J7_KP-$DEFAULT_LEFT_FOLLOWER_J7_KP}
 LEFT_LEADER_J7_GRAVITY_SCALE=${LEFT_LEADER_J7_GRAVITY_SCALE-$DEFAULT_LEFT_LEADER_J7_GRAVITY_SCALE}
@@ -133,6 +145,27 @@ fi
 if [[ -n "$LEFT_FOLLOWER_J7_FO" && -z "$LEFT_FOLLOWER_J7_FO_SCALE_WAS_SET" ]]; then
     LEFT_FOLLOWER_J7_FO_SCALE=
 fi
+
+# The right J7 mirrors the fully resolved left settings by default. An explicitly
+# set RIGHT_* variable can still isolate one side for follow-up tuning.
+RIGHT_LEADER_J7_KP=${RIGHT_LEADER_J7_KP-$LEFT_LEADER_J7_KP}
+RIGHT_FOLLOWER_J7_KP=${RIGHT_FOLLOWER_J7_KP-$LEFT_FOLLOWER_J7_KP}
+RIGHT_LEADER_J7_GRAVITY_SCALE=${RIGHT_LEADER_J7_GRAVITY_SCALE-$LEFT_LEADER_J7_GRAVITY_SCALE}
+RIGHT_FOLLOWER_J7_GRAVITY_SCALE=${RIGHT_FOLLOWER_J7_GRAVITY_SCALE-$LEFT_FOLLOWER_J7_GRAVITY_SCALE}
+RIGHT_LEADER_J7_FC_SCALE=${RIGHT_LEADER_J7_FC_SCALE-$LEFT_LEADER_J7_FC_SCALE}
+RIGHT_FOLLOWER_J7_FC_SCALE=${RIGHT_FOLLOWER_J7_FC_SCALE-$LEFT_FOLLOWER_J7_FC_SCALE}
+RIGHT_LEADER_J7_FV_SCALE=${RIGHT_LEADER_J7_FV_SCALE-$LEFT_LEADER_J7_FV_SCALE}
+RIGHT_FOLLOWER_J7_FV_SCALE=${RIGHT_FOLLOWER_J7_FV_SCALE-$LEFT_FOLLOWER_J7_FV_SCALE}
+RIGHT_LEADER_J7_FO_SCALE=${RIGHT_LEADER_J7_FO_SCALE-$LEFT_LEADER_J7_FO_SCALE}
+RIGHT_FOLLOWER_J7_FO_SCALE=${RIGHT_FOLLOWER_J7_FO_SCALE-$LEFT_FOLLOWER_J7_FO_SCALE}
+RIGHT_LEADER_J7_FO=${RIGHT_LEADER_J7_FO-$LEFT_LEADER_J7_FO}
+RIGHT_FOLLOWER_J7_FO=${RIGHT_FOLLOWER_J7_FO-$LEFT_FOLLOWER_J7_FO}
+if [[ -n "$RIGHT_LEADER_J7_FO" && -z "$RIGHT_LEADER_J7_FO_SCALE_WAS_SET" ]]; then
+    RIGHT_LEADER_J7_FO_SCALE=
+fi
+if [[ -n "$RIGHT_FOLLOWER_J7_FO" && -z "$RIGHT_FOLLOWER_J7_FO_SCALE_WAS_SET" ]]; then
+    RIGHT_FOLLOWER_J7_FO_SCALE=
+fi
 J7_TRACE_SAMPLES=${J7_TRACE_SAMPLES:-0}
 J7_TRACE_DIR=${J7_TRACE_DIR:-$OUTPUT_BASE_DIR/${NAME}_j7_trace}
 CAN_IFACES=${CAN_IFACES:-"$RIGHT_LEADER_CAN $LEFT_LEADER_CAN $RIGHT_FOLLOWER_CAN $LEFT_FOLLOWER_CAN"}
@@ -145,6 +178,7 @@ Environment overrides:
   NAME=<dataset_name>
   OUTPUT_BASE_DIR=/absolute/output/path  # OpenArm, LeRobot, and Rerun data; default: repository root
   CONFIGURE_CAN=0|1
+  USE_SUDO=0|1  # set 0 only when CAN is already configured and rootless SocketCAN access works
   PORT=8000 AUTO_PORT=0|1
   ENABLE_CAMERA=0|1 CAMERA_PATH=/dev/video4 CAMERA_NAME=d435 CAMERA_MAP=front=/dev/video4,wrist=/dev/video8
   CAMERA_AUTO_DETECT=0|1 CAMERA_WIDTH=640 CAMERA_HEIGHT=480 CAMERA_FPS=30 CAMERA_FOURCC=YUYV
@@ -160,36 +194,46 @@ Environment overrides:
   GRANT_CAMERA_ACL=0|1
   AUTO_CONVERT_LEROBOT=0|1 AUTO_GENERATE_LEROBOT_VIZ=0|1
   LEROBOT_SPLIT_OUTCOMES=0|1 LEROBOT_EPISODE_OUTCOME=success|fail|all
+  LEROBOT_ROBOT_TYPE=bi_openarm_follower
   LEROBOT_SUCCESS_OUTPUT_ROOT=<dataset_name>_success_lerobot
   LEROBOT_FAIL_OUTPUT_ROOT=<dataset_name>_fail_lerobot
   LEROBOT_SUCCESS_VIZ_OUTPUT_DIR=<dataset_name>_success_lerobot_viz
   LEROBOT_FAIL_VIZ_OUTPUT_DIR=<dataset_name>_fail_lerobot_viz
   LEROBOT_OUTPUT_ROOT=<dataset_name>_lerobot LEROBOT_VIZ_OUTPUT_DIR=<dataset_name>_lerobot_viz
   LEROBOT_FPS=30 LEROBOT_OVERWRITE=0|1
+  LEROBOT_SOURCE_CONTRACT_POLICY=error|warn|ignore
+  LEROBOT_LIMIT_POLICY=error|warn|ignore LEROBOT_LIMIT_TOLERANCE_DEG=0.5
   OPENARM_TELEOP_REPO=/path/to/openarm_teleop
   OPENARM_TELEOP_SIF=/path/to/openarm_teleop.sif
   RIGHT_LEADER_CAN=can0 LEFT_LEADER_CAN=can1 RIGHT_FOLLOWER_CAN=can2 LEFT_FOLLOWER_CAN=can3
-  HOME_J1_BACK_DEG=15 # 0..30; left/right J1 use opposite signs to move backward
-  HOME_J2_OUT_DEG=15  # 0..30; left/right J2 use opposite signs to move outward
+  HOME_J1_BACK_DEG=0  # 0..30; default keeps left/right J1 at motor zero
+  HOME_J2_OUT_DEG=0   # 0..30; default keeps left/right J2 at motor zero
   HOME_J4_RAD=0       # 0..2.443461; default keeps the elbow straight
-  LEFT_J7_TUNING_PROFILE=validated|official  # default: validated
+  J7_TUNING_PROFILE=validated|official  # default: validated; applies to both sides
     validated: leader Kp=20, follower Kp=25 (official); gravity/Fc/Fv/Fo scales
-               are 0.95/0.25/0.25/0.15 for left leader/follower J7.
-    official: do not apply left J7 overrides. Individual variables below override the profile.
+               are 0.95/0.25/0.25/0.15 for both left and right J7.
+    official: do not apply J7 overrides. LEFT_J7_TUNING_PROFILE is a compatibility alias.
   LEFT_LEADER_J7_KP=<gain>  # optional; left leader J7 only, allowed range: 1.0..25.0
   LEFT_FOLLOWER_J7_KP=<gain>  # optional; left follower J7 only, allowed range: 1.0..25.0
   LEFT_LEADER_J7_GRAVITY_SCALE=0..1 LEFT_FOLLOWER_J7_GRAVITY_SCALE=0..1
   LEFT_LEADER_J7_FC_SCALE=0..1 LEFT_FOLLOWER_J7_FC_SCALE=0..1
   LEFT_LEADER_J7_FV_SCALE=0..1 LEFT_FOLLOWER_J7_FV_SCALE=0..1
   LEFT_LEADER_J7_FO_SCALE=0..1 LEFT_FOLLOWER_J7_FO_SCALE=0..1
-    Component scales apply only to the left J7: 0 disables, 1 keeps the official value.
+    Component scales apply only to the named J7: 0 disables, 1 keeps the official value.
     Do not combine a J7_FO_SCALE variable with the corresponding absolute J7_FO variable.
-    For official-value isolation, set LEFT_J7_TUNING_PROFILE=official.
+    For official-value isolation, set J7_TUNING_PROFILE=official.
     After isolation, J7_KP and component scales can be combined for independent impedance tuning.
-    Gravity/Fc/Fv/Fo scales do not change J1-J6, the gripper, or the right arm.
+    Gravity/Fc/Fv/Fo scales do not change J1-J6 or the gripper.
   LEFT_LEADER_J7_FO=<Nm>  # optional; left leader J7 only, allowed range: -0.2..0.2
   LEFT_FOLLOWER_J7_FO=<Nm>  # optional; left follower J7 only, allowed range: -0.2..0.2
-  J7_TRACE_SAMPLES=0..10000  # optional; capture first bilateral-control J7 cycles on the left
+  RIGHT_LEADER_J7_KP=<gain> RIGHT_FOLLOWER_J7_KP=<gain>
+  RIGHT_LEADER_J7_GRAVITY_SCALE=0..1 RIGHT_FOLLOWER_J7_GRAVITY_SCALE=0..1
+  RIGHT_LEADER_J7_FC_SCALE=0..1 RIGHT_FOLLOWER_J7_FC_SCALE=0..1
+  RIGHT_LEADER_J7_FV_SCALE=0..1 RIGHT_FOLLOWER_J7_FV_SCALE=0..1
+  RIGHT_LEADER_J7_FO_SCALE=0..1 RIGHT_FOLLOWER_J7_FO_SCALE=0..1
+  RIGHT_LEADER_J7_FO=<Nm> RIGHT_FOLLOWER_J7_FO=<Nm>
+    RIGHT_* defaults to the corresponding resolved LEFT_* value.
+  J7_TRACE_SAMPLES=0..10000  # optional; capture first bilateral-control J7 cycles on both sides
   J7_TRACE_DIR=/absolute/path  # default: <OUTPUT_BASE_DIR>/<NAME>_j7_trace
 
 After this script starts, operate episodes manually from the printed UI URL
@@ -267,6 +311,18 @@ validate_bool_setting() {
     fi
 }
 
+validate_policy_setting() {
+    local name=$1
+    local value=$2
+    case "$value" in
+        error | warn | ignore) ;;
+        *)
+            echo "[ERROR] $name must be error, warn, or ignore: $value" >&2
+            exit 1
+            ;;
+    esac
+}
+
 resolve_output_path() {
     local path=$1
     if [[ "$path" == /* ]]; then
@@ -292,14 +348,24 @@ validate_home_setting HOME_J2_OUT_DEG "$HOME_J2_OUT_DEG" 0 30 degrees
 validate_home_setting HOME_J4_RAD "$HOME_J4_RAD" 0 2.443461 radians
 validate_j7_kp_override LEFT_LEADER_J7_KP "$LEFT_LEADER_J7_KP"
 validate_j7_kp_override LEFT_FOLLOWER_J7_KP "$LEFT_FOLLOWER_J7_KP"
+validate_j7_kp_override RIGHT_LEADER_J7_KP "$RIGHT_LEADER_J7_KP"
+validate_j7_kp_override RIGHT_FOLLOWER_J7_KP "$RIGHT_FOLLOWER_J7_KP"
 validate_j7_component_scale LEFT_LEADER_J7_GRAVITY_SCALE "$LEFT_LEADER_J7_GRAVITY_SCALE"
 validate_j7_component_scale LEFT_FOLLOWER_J7_GRAVITY_SCALE "$LEFT_FOLLOWER_J7_GRAVITY_SCALE"
+validate_j7_component_scale RIGHT_LEADER_J7_GRAVITY_SCALE "$RIGHT_LEADER_J7_GRAVITY_SCALE"
+validate_j7_component_scale RIGHT_FOLLOWER_J7_GRAVITY_SCALE "$RIGHT_FOLLOWER_J7_GRAVITY_SCALE"
 validate_j7_component_scale LEFT_LEADER_J7_FC_SCALE "$LEFT_LEADER_J7_FC_SCALE"
 validate_j7_component_scale LEFT_FOLLOWER_J7_FC_SCALE "$LEFT_FOLLOWER_J7_FC_SCALE"
+validate_j7_component_scale RIGHT_LEADER_J7_FC_SCALE "$RIGHT_LEADER_J7_FC_SCALE"
+validate_j7_component_scale RIGHT_FOLLOWER_J7_FC_SCALE "$RIGHT_FOLLOWER_J7_FC_SCALE"
 validate_j7_component_scale LEFT_LEADER_J7_FV_SCALE "$LEFT_LEADER_J7_FV_SCALE"
 validate_j7_component_scale LEFT_FOLLOWER_J7_FV_SCALE "$LEFT_FOLLOWER_J7_FV_SCALE"
+validate_j7_component_scale RIGHT_LEADER_J7_FV_SCALE "$RIGHT_LEADER_J7_FV_SCALE"
+validate_j7_component_scale RIGHT_FOLLOWER_J7_FV_SCALE "$RIGHT_FOLLOWER_J7_FV_SCALE"
 validate_j7_component_scale LEFT_LEADER_J7_FO_SCALE "$LEFT_LEADER_J7_FO_SCALE"
 validate_j7_component_scale LEFT_FOLLOWER_J7_FO_SCALE "$LEFT_FOLLOWER_J7_FO_SCALE"
+validate_j7_component_scale RIGHT_LEADER_J7_FO_SCALE "$RIGHT_LEADER_J7_FO_SCALE"
+validate_j7_component_scale RIGHT_FOLLOWER_J7_FO_SCALE "$RIGHT_FOLLOWER_J7_FO_SCALE"
 if [[ -n "$LEFT_LEADER_J7_FO_SCALE" && -n "$LEFT_LEADER_J7_FO" ]]; then
     echo "[ERROR] Do not set both LEFT_LEADER_J7_FO_SCALE and LEFT_LEADER_J7_FO" >&2
     exit 1
@@ -308,10 +374,28 @@ if [[ -n "$LEFT_FOLLOWER_J7_FO_SCALE" && -n "$LEFT_FOLLOWER_J7_FO" ]]; then
     echo "[ERROR] Do not set both LEFT_FOLLOWER_J7_FO_SCALE and LEFT_FOLLOWER_J7_FO" >&2
     exit 1
 fi
+if [[ -n "$RIGHT_LEADER_J7_FO_SCALE" && -n "$RIGHT_LEADER_J7_FO" ]]; then
+    echo "[ERROR] Do not set both RIGHT_LEADER_J7_FO_SCALE and RIGHT_LEADER_J7_FO" >&2
+    exit 1
+fi
+if [[ -n "$RIGHT_FOLLOWER_J7_FO_SCALE" && -n "$RIGHT_FOLLOWER_J7_FO" ]]; then
+    echo "[ERROR] Do not set both RIGHT_FOLLOWER_J7_FO_SCALE and RIGHT_FOLLOWER_J7_FO" >&2
+    exit 1
+fi
 validate_j7_fo_override LEFT_LEADER_J7_FO "$LEFT_LEADER_J7_FO"
 validate_j7_fo_override LEFT_FOLLOWER_J7_FO "$LEFT_FOLLOWER_J7_FO"
+validate_j7_fo_override RIGHT_LEADER_J7_FO "$RIGHT_LEADER_J7_FO"
+validate_j7_fo_override RIGHT_FOLLOWER_J7_FO "$RIGHT_FOLLOWER_J7_FO"
+validate_bool_setting USE_SUDO "$USE_SUDO"
 validate_bool_setting ENABLE_CAMERA_PREVIEW "$ENABLE_CAMERA_PREVIEW"
 validate_bool_setting ENABLE_RERUN_PREVIEW "$ENABLE_RERUN_PREVIEW"
+validate_policy_setting LEROBOT_SOURCE_CONTRACT_POLICY "$LEROBOT_SOURCE_CONTRACT_POLICY"
+validate_policy_setting LEROBOT_LIMIT_POLICY "$LEROBOT_LIMIT_POLICY"
+if [[ ! "$LEROBOT_LIMIT_TOLERANCE_DEG" =~ $NUMBER_RE ]] ||
+    ! awk -v value="$LEROBOT_LIMIT_TOLERANCE_DEG" 'BEGIN { exit !(value >= 0) }'; then
+    echo "[ERROR] LEROBOT_LIMIT_TOLERANCE_DEG must be non-negative: $LEROBOT_LIMIT_TOLERANCE_DEG" >&2
+    exit 1
+fi
 if [[ ! "$CAMERA_PREVIEW_FPS" =~ $NUMBER_RE ]] ||
     ! awk -v value="$CAMERA_PREVIEW_FPS" 'BEGIN { exit !(value >= 1 && value <= 30) }'; then
     echo "[ERROR] CAMERA_PREVIEW_FPS must be between 1 and 30: $CAMERA_PREVIEW_FPS" >&2
@@ -381,9 +465,12 @@ if [[ "$ENABLE_CAMERA" == "1" && "${OPENARM_SG_VIDEO_REEXEC:-0}" != "1" && "$(id
     fi
 fi
 
-if [[ ${EUID:-$(id -u)} -eq 0 ]]; then
+if [[ ${EUID:-$(id -u)} -eq 0 || "$USE_SUDO" == "0" ]]; then
     SUDO=()
     SUDO_E=()
+    if [[ ${EUID:-$(id -u)} -ne 0 ]]; then
+        echo "[WARN] Running without sudo; CAN/device permissions must already be configured."
+    fi
 else
     SUDO=(sudo)
     SUDO_E=(sudo -E)
@@ -960,8 +1047,12 @@ convert_lerobot_outcome() {
         "$(container_path_arg "$source_root")"
         --output-root "$(container_path_arg "$output_root")"
         --repo-id "$repo_id"
+        --robot-type "$LEROBOT_ROBOT_TYPE"
         --fps "$LEROBOT_FPS"
         --episode-outcome "$outcome"
+        --source-contract-policy "$LEROBOT_SOURCE_CONTRACT_POLICY"
+        --limit-policy "$LEROBOT_LIMIT_POLICY"
+        --limit-tolerance-deg "$LEROBOT_LIMIT_TOLERANCE_DEG"
         --allow-empty
     )
     if [[ "$ENABLE_CAMERA" == "1" && -n "$LEROBOT_CAMERA_NAMES" ]]; then
@@ -976,6 +1067,7 @@ convert_lerobot_outcome() {
     echo "       source=$source_root"
     echo "       output=$output_root"
     echo "       repo_id=$repo_id"
+    echo "       robot_type=$LEROBOT_ROBOT_TYPE"
     if ! (cd "$DORA_REPO" && ./apptainer/convert_openarm_to_lerobot.sh "${convert_args[@]}"); then
         return 1
     fi
@@ -1036,6 +1128,45 @@ start_bg() {
     echo "[INFO] $label pid=$pid"
 }
 
+process_exists() {
+    "${SUDO[@]}" kill -0 "$1" 2>/dev/null
+}
+
+signal_process_tree() {
+    local signal=$1
+    local pid=$2
+    local child
+    local child_pids=()
+    mapfile -t child_pids < <(pgrep -P "$pid" 2>/dev/null || true)
+    for child in "${child_pids[@]}"; do
+        signal_process_tree "$signal" "$child"
+    done
+    if process_exists "$pid"; then
+        "${SUDO[@]}" kill -s "$signal" "$pid" 2>/dev/null || true
+    fi
+}
+
+wait_for_managed_children() {
+    local attempts=$1
+    local attempt
+    local pid
+    local running
+    for ((attempt = 0; attempt < attempts; ++attempt)); do
+        running=0
+        for pid in "${PIDS[@]}"; do
+            if process_exists "$pid"; then
+                running=1
+                break
+            fi
+        done
+        if [[ $running -eq 0 ]]; then
+            return 0
+        fi
+        sleep 0.1
+    done
+    return 1
+}
+
 stop_children() {
     if [[ $CLEANING_UP -eq 1 ]]; then
         return
@@ -1044,18 +1175,28 @@ stop_children() {
 
     echo "[INFO] Stopping child processes..."
     for pid in "${PIDS[@]}"; do
-        if kill -0 "$pid" 2>/dev/null; then
-            kill -INT "$pid" 2>/dev/null || true
+        if process_exists "$pid"; then
+            signal_process_tree INT "$pid"
         fi
     done
 
-    sleep 2
+    if ! wait_for_managed_children 50; then
+        echo "[WARN] Escalating child shutdown to SIGTERM."
+        for pid in "${PIDS[@]}"; do
+            if process_exists "$pid"; then
+                signal_process_tree TERM "$pid"
+            fi
+        done
+    fi
 
-    for pid in "${PIDS[@]}"; do
-        if kill -0 "$pid" 2>/dev/null; then
-            kill -TERM "$pid" 2>/dev/null || true
-        fi
-    done
+    if ! wait_for_managed_children 30; then
+        echo "[WARN] Escalating child shutdown to SIGKILL."
+        for pid in "${PIDS[@]}"; do
+            if process_exists "$pid"; then
+                signal_process_tree KILL "$pid"
+            fi
+        done
+    fi
 
     for pid in "${PIDS[@]}"; do
         wait "$pid" 2>/dev/null || true
@@ -1092,7 +1233,8 @@ if [[ "$J7_TRACE_SAMPLES" != "0" ]]; then
     mkdir -p "$J7_TRACE_DIR"
     J7_TRACE_APPTAINER_ARGS+=" --env 'OPENARM_J7_TRACE_DIR=/workspace/j7_trace' --bind '$J7_TRACE_DIR':/workspace/j7_trace"
 fi
-
+RIGHT_J7_APPTAINER_ARGS="--env 'OPENARM_RIGHT_LEADER_J7_KP=$RIGHT_LEADER_J7_KP' --env 'OPENARM_RIGHT_FOLLOWER_J7_KP=$RIGHT_FOLLOWER_J7_KP' --env 'OPENARM_RIGHT_LEADER_J7_GRAVITY_SCALE=$RIGHT_LEADER_J7_GRAVITY_SCALE' --env 'OPENARM_RIGHT_FOLLOWER_J7_GRAVITY_SCALE=$RIGHT_FOLLOWER_J7_GRAVITY_SCALE' --env 'OPENARM_RIGHT_LEADER_J7_FC_SCALE=$RIGHT_LEADER_J7_FC_SCALE' --env 'OPENARM_RIGHT_FOLLOWER_J7_FC_SCALE=$RIGHT_FOLLOWER_J7_FC_SCALE' --env 'OPENARM_RIGHT_LEADER_J7_FV_SCALE=$RIGHT_LEADER_J7_FV_SCALE' --env 'OPENARM_RIGHT_FOLLOWER_J7_FV_SCALE=$RIGHT_FOLLOWER_J7_FV_SCALE' --env 'OPENARM_RIGHT_LEADER_J7_FO_SCALE=$RIGHT_LEADER_J7_FO_SCALE' --env 'OPENARM_RIGHT_FOLLOWER_J7_FO_SCALE=$RIGHT_FOLLOWER_J7_FO_SCALE' --env 'OPENARM_RIGHT_LEADER_J7_FO=$RIGHT_LEADER_J7_FO' --env 'OPENARM_RIGHT_FOLLOWER_J7_FO=$RIGHT_FOLLOWER_J7_FO'"
+LEFT_J7_APPTAINER_ARGS="--env 'OPENARM_LEFT_LEADER_J7_KP=$LEFT_LEADER_J7_KP' --env 'OPENARM_LEFT_FOLLOWER_J7_KP=$LEFT_FOLLOWER_J7_KP' --env 'OPENARM_LEFT_LEADER_J7_GRAVITY_SCALE=$LEFT_LEADER_J7_GRAVITY_SCALE' --env 'OPENARM_LEFT_FOLLOWER_J7_GRAVITY_SCALE=$LEFT_FOLLOWER_J7_GRAVITY_SCALE' --env 'OPENARM_LEFT_LEADER_J7_FC_SCALE=$LEFT_LEADER_J7_FC_SCALE' --env 'OPENARM_LEFT_FOLLOWER_J7_FC_SCALE=$LEFT_FOLLOWER_J7_FC_SCALE' --env 'OPENARM_LEFT_LEADER_J7_FV_SCALE=$LEFT_LEADER_J7_FV_SCALE' --env 'OPENARM_LEFT_FOLLOWER_J7_FV_SCALE=$LEFT_FOLLOWER_J7_FV_SCALE' --env 'OPENARM_LEFT_LEADER_J7_FO_SCALE=$LEFT_LEADER_J7_FO_SCALE' --env 'OPENARM_LEFT_FOLLOWER_J7_FO_SCALE=$LEFT_FOLLOWER_J7_FO_SCALE' --env 'OPENARM_LEFT_LEADER_J7_FO=$LEFT_LEADER_J7_FO' --env 'OPENARM_LEFT_FOLLOWER_J7_FO=$LEFT_FOLLOWER_J7_FO'"
 echo "[INFO] Dataset NAME=$NAME"
 echo "[INFO] Output base directory=$OUTPUT_BASE_DIR"
 echo "[INFO] Dataflow=$DORA_DATAFLOW"
@@ -1112,65 +1254,96 @@ echo "[INFO] CAN mapping:"
 echo "       right: leader=$RIGHT_LEADER_CAN follower=$RIGHT_FOLLOWER_CAN telemetry_udp=50100"
 echo "       left : leader=$LEFT_LEADER_CAN follower=$LEFT_FOLLOWER_CAN telemetry_udp=50101"
 echo "[INFO] Home position: J1=${HOME_J1_BACK_DEG} deg backward, J2=${HOME_J2_OUT_DEG} deg outward, J4=${HOME_J4_RAD} rad"
-echo "[INFO] Left J7 tuning profile: $LEFT_J7_TUNING_PROFILE"
-if [[ -n "$LEFT_LEADER_J7_KP" ]]; then
-    echo "[WARN] Left leader J7 Kp override: $LEFT_LEADER_J7_KP (official: 25.0)"
-else
-    echo "[INFO] Left leader J7 Kp: official value (25.0)"
-fi
-if [[ -n "$LEFT_FOLLOWER_J7_KP" ]]; then
-    echo "[WARN] Left follower J7 Kp override: $LEFT_FOLLOWER_J7_KP (official: 25.0)"
-else
-    echo "[INFO] Left follower J7 Kp: official value (25.0)"
-fi
-log_j7_component_scale() {
-    local role=$1
-    local component=$2
-    local value=$3
-    if [[ -n "$value" ]]; then
-        echo "[WARN] Left $role J7 $component scale: $value (0 disables, 1 keeps official)"
+echo "[INFO] Bilateral J7 tuning profile: $J7_TUNING_PROFILE"
+log_j7_pd_setting() {
+    local side=$1
+    local role=$2
+    local kp=$3
+    if [[ -n "$kp" ]]; then
+        echo "[WARN] $side $role J7 PD gains: Kp=$kp Kd=0.2 (official Kp=25.0 Kd=0.2)"
+    else
+        echo "[INFO] $side $role J7 PD gains: official Kp=25.0 Kd=0.2"
     fi
 }
-log_j7_component_scale leader gravity "$LEFT_LEADER_J7_GRAVITY_SCALE"
-log_j7_component_scale follower gravity "$LEFT_FOLLOWER_J7_GRAVITY_SCALE"
-log_j7_component_scale leader Fc "$LEFT_LEADER_J7_FC_SCALE"
-log_j7_component_scale follower Fc "$LEFT_FOLLOWER_J7_FC_SCALE"
-log_j7_component_scale leader Fv "$LEFT_LEADER_J7_FV_SCALE"
-log_j7_component_scale follower Fv "$LEFT_FOLLOWER_J7_FV_SCALE"
-log_j7_component_scale leader Fo "$LEFT_LEADER_J7_FO_SCALE"
-log_j7_component_scale follower Fo "$LEFT_FOLLOWER_J7_FO_SCALE"
+log_j7_pd_setting Left leader "$LEFT_LEADER_J7_KP"
+log_j7_pd_setting Left follower "$LEFT_FOLLOWER_J7_KP"
+log_j7_pd_setting Right leader "$RIGHT_LEADER_J7_KP"
+log_j7_pd_setting Right follower "$RIGHT_FOLLOWER_J7_KP"
+log_j7_component_scale() {
+    local side=$1
+    local role=$2
+    local component=$3
+    local value=$4
+    if [[ -n "$value" ]]; then
+        echo "[WARN] $side $role J7 $component scale: $value (0 disables, 1 keeps official)"
+    fi
+}
+log_j7_component_scale Left leader gravity "$LEFT_LEADER_J7_GRAVITY_SCALE"
+log_j7_component_scale Left follower gravity "$LEFT_FOLLOWER_J7_GRAVITY_SCALE"
+log_j7_component_scale Left leader Fc "$LEFT_LEADER_J7_FC_SCALE"
+log_j7_component_scale Left follower Fc "$LEFT_FOLLOWER_J7_FC_SCALE"
+log_j7_component_scale Left leader Fv "$LEFT_LEADER_J7_FV_SCALE"
+log_j7_component_scale Left follower Fv "$LEFT_FOLLOWER_J7_FV_SCALE"
+log_j7_component_scale Left leader Fo "$LEFT_LEADER_J7_FO_SCALE"
+log_j7_component_scale Left follower Fo "$LEFT_FOLLOWER_J7_FO_SCALE"
+log_j7_component_scale Right leader gravity "$RIGHT_LEADER_J7_GRAVITY_SCALE"
+log_j7_component_scale Right follower gravity "$RIGHT_FOLLOWER_J7_GRAVITY_SCALE"
+log_j7_component_scale Right leader Fc "$RIGHT_LEADER_J7_FC_SCALE"
+log_j7_component_scale Right follower Fc "$RIGHT_FOLLOWER_J7_FC_SCALE"
+log_j7_component_scale Right leader Fv "$RIGHT_LEADER_J7_FV_SCALE"
+log_j7_component_scale Right follower Fv "$RIGHT_FOLLOWER_J7_FV_SCALE"
+log_j7_component_scale Right leader Fo "$RIGHT_LEADER_J7_FO_SCALE"
+log_j7_component_scale Right follower Fo "$RIGHT_FOLLOWER_J7_FO_SCALE"
 log_j7_fo_setting() {
-    local role=$1
-    local scale=$2
-    local absolute=$3
+    local side=$1
+    local role=$2
+    local scale=$3
+    local absolute=$4
     if [[ -n "$absolute" ]]; then
-        echo "[WARN] Left $role J7 Fo override: $absolute Nm (official: -0.059 Nm)"
+        echo "[WARN] $side $role J7 Fo override: $absolute Nm (official: -0.059 Nm)"
     elif [[ -n "$scale" ]]; then
         local effective
         effective=$(awk -v scale="$scale" 'BEGIN { value = -0.059 * scale; if (value == 0) value = 0; printf "%.9g", value }')
-        echo "[WARN] Effective left $role J7 Fo: $effective Nm (official -0.059 Nm * scale $scale)"
+        echo "[WARN] Effective ${side,,} $role J7 Fo: $effective Nm (official -0.059 Nm * scale $scale)"
     else
-        echo "[INFO] Left $role J7 Fo: official value (-0.059 Nm)"
+        echo "[INFO] $side $role J7 Fo: official value (-0.059 Nm)"
     fi
 }
-log_j7_fo_setting leader "$LEFT_LEADER_J7_FO_SCALE" "$LEFT_LEADER_J7_FO"
-log_j7_fo_setting follower "$LEFT_FOLLOWER_J7_FO_SCALE" "$LEFT_FOLLOWER_J7_FO"
-if [[ "$J7_TRACE_SAMPLES" != "0" ]]; then
-    echo "[WARN] Left J7 startup trace: samples=$J7_TRACE_SAMPLES"
-    echo "       host directory=$J7_TRACE_DIR"
-    echo "       leader file=left_arm_leader_j7_startup.csv"
-    echo "       follower file=left_arm_follower_j7_startup.csv"
+log_j7_fo_setting Left leader "$LEFT_LEADER_J7_FO_SCALE" "$LEFT_LEADER_J7_FO"
+log_j7_fo_setting Left follower "$LEFT_FOLLOWER_J7_FO_SCALE" "$LEFT_FOLLOWER_J7_FO"
+log_j7_fo_setting Right leader "$RIGHT_LEADER_J7_FO_SCALE" "$RIGHT_LEADER_J7_FO"
+log_j7_fo_setting Right follower "$RIGHT_FOLLOWER_J7_FO_SCALE" "$RIGHT_FOLLOWER_J7_FO"
+if [[ "$RIGHT_LEADER_J7_KP" == "$LEFT_LEADER_J7_KP" &&
+      "$RIGHT_FOLLOWER_J7_KP" == "$LEFT_FOLLOWER_J7_KP" &&
+      "$RIGHT_LEADER_J7_GRAVITY_SCALE" == "$LEFT_LEADER_J7_GRAVITY_SCALE" &&
+      "$RIGHT_FOLLOWER_J7_GRAVITY_SCALE" == "$LEFT_FOLLOWER_J7_GRAVITY_SCALE" &&
+      "$RIGHT_LEADER_J7_FC_SCALE" == "$LEFT_LEADER_J7_FC_SCALE" &&
+      "$RIGHT_FOLLOWER_J7_FC_SCALE" == "$LEFT_FOLLOWER_J7_FC_SCALE" &&
+      "$RIGHT_LEADER_J7_FV_SCALE" == "$LEFT_LEADER_J7_FV_SCALE" &&
+      "$RIGHT_FOLLOWER_J7_FV_SCALE" == "$LEFT_FOLLOWER_J7_FV_SCALE" &&
+      "$RIGHT_LEADER_J7_FO_SCALE" == "$LEFT_LEADER_J7_FO_SCALE" &&
+      "$RIGHT_FOLLOWER_J7_FO_SCALE" == "$LEFT_FOLLOWER_J7_FO_SCALE" &&
+      "$RIGHT_LEADER_J7_FO" == "$LEFT_LEADER_J7_FO" &&
+      "$RIGHT_FOLLOWER_J7_FO" == "$LEFT_FOLLOWER_J7_FO" ]]; then
+    echo "[INFO] Right J7 settings mirror the resolved left J7 settings."
 else
-    echo "[INFO] Left J7 startup trace: disabled"
+    echo "[WARN] Right J7 settings contain explicit differences from the left J7 settings."
 fi
-
+if [[ "$J7_TRACE_SAMPLES" != "0" ]]; then
+    echo "[WARN] Bilateral J7 startup trace: samples=$J7_TRACE_SAMPLES per controller"
+    echo "       host directory=$J7_TRACE_DIR"
+    echo "       files=right_arm_{leader,follower}_j7_startup.csv"
+    echo "             left_arm_{leader,follower}_j7_startup.csv"
+else
+    echo "[INFO] Bilateral J7 startup trace: disabled"
+fi
 start_bg "openarm_teleop right" \
-    bash -lc "cd '$OPENARM_TELEOP_REPO' && exec ${SUDO[*]} apptainer exec --env 'OPENARM_HOME_J1_BACK_DEG=$HOME_J1_BACK_DEG' --env 'OPENARM_HOME_J2_OUT_DEG=$HOME_J2_OUT_DEG' --env 'OPENARM_HOME_J4_RAD=$HOME_J4_RAD' --env 'OPENARM_J7_TRACE_SAMPLES=0' --bind '$OPENARM_TELEOP_REPO':/workspace/openarm_teleop '$OPENARM_TELEOP_SIF' /workspace/openarm_teleop/apptainer/run_bilateral.sh right_arm '$RIGHT_LEADER_CAN' '$RIGHT_FOLLOWER_CAN'"
+    bash -lc "cd '$OPENARM_TELEOP_REPO' && exec ${SUDO[*]} apptainer exec $J7_TRACE_APPTAINER_ARGS $RIGHT_J7_APPTAINER_ARGS --env 'OPENARM_URDF_TMPDIR=/tmp/openarm_urdf_gen_right_arm_${UID}_$$' --env 'OPENARM_HOME_J1_BACK_DEG=$HOME_J1_BACK_DEG' --env 'OPENARM_HOME_J2_OUT_DEG=$HOME_J2_OUT_DEG' --env 'OPENARM_HOME_J4_RAD=$HOME_J4_RAD' --bind '$OPENARM_TELEOP_REPO':/workspace/openarm_teleop '$OPENARM_TELEOP_SIF' /workspace/openarm_teleop/apptainer/run_bilateral.sh right_arm '$RIGHT_LEADER_CAN' '$RIGHT_FOLLOWER_CAN'"
 
 sleep "$START_DELAY_SEC"
 
 start_bg "openarm_teleop left" \
-    bash -lc "cd '$OPENARM_TELEOP_REPO' && exec ${SUDO[*]} apptainer exec $J7_TRACE_APPTAINER_ARGS --env 'OPENARM_HOME_J1_BACK_DEG=$HOME_J1_BACK_DEG' --env 'OPENARM_HOME_J2_OUT_DEG=$HOME_J2_OUT_DEG' --env 'OPENARM_HOME_J4_RAD=$HOME_J4_RAD' --env 'OPENARM_LEFT_LEADER_J7_KP=$LEFT_LEADER_J7_KP' --env 'OPENARM_LEFT_FOLLOWER_J7_KP=$LEFT_FOLLOWER_J7_KP' --env 'OPENARM_LEFT_LEADER_J7_GRAVITY_SCALE=$LEFT_LEADER_J7_GRAVITY_SCALE' --env 'OPENARM_LEFT_FOLLOWER_J7_GRAVITY_SCALE=$LEFT_FOLLOWER_J7_GRAVITY_SCALE' --env 'OPENARM_LEFT_LEADER_J7_FC_SCALE=$LEFT_LEADER_J7_FC_SCALE' --env 'OPENARM_LEFT_FOLLOWER_J7_FC_SCALE=$LEFT_FOLLOWER_J7_FC_SCALE' --env 'OPENARM_LEFT_LEADER_J7_FV_SCALE=$LEFT_LEADER_J7_FV_SCALE' --env 'OPENARM_LEFT_FOLLOWER_J7_FV_SCALE=$LEFT_FOLLOWER_J7_FV_SCALE' --env 'OPENARM_LEFT_LEADER_J7_FO_SCALE=$LEFT_LEADER_J7_FO_SCALE' --env 'OPENARM_LEFT_FOLLOWER_J7_FO_SCALE=$LEFT_FOLLOWER_J7_FO_SCALE' --env 'OPENARM_LEFT_LEADER_J7_FO=$LEFT_LEADER_J7_FO' --env 'OPENARM_LEFT_FOLLOWER_J7_FO=$LEFT_FOLLOWER_J7_FO' --bind '$OPENARM_TELEOP_REPO':/workspace/openarm_teleop '$OPENARM_TELEOP_SIF' /workspace/openarm_teleop/apptainer/run_bilateral.sh left_arm '$LEFT_LEADER_CAN' '$LEFT_FOLLOWER_CAN'"
+    bash -lc "cd '$OPENARM_TELEOP_REPO' && exec ${SUDO[*]} apptainer exec $J7_TRACE_APPTAINER_ARGS $LEFT_J7_APPTAINER_ARGS --env 'OPENARM_URDF_TMPDIR=/tmp/openarm_urdf_gen_left_arm_${UID}_$$' --env 'OPENARM_HOME_J1_BACK_DEG=$HOME_J1_BACK_DEG' --env 'OPENARM_HOME_J2_OUT_DEG=$HOME_J2_OUT_DEG' --env 'OPENARM_HOME_J4_RAD=$HOME_J4_RAD' --bind '$OPENARM_TELEOP_REPO':/workspace/openarm_teleop '$OPENARM_TELEOP_SIF' /workspace/openarm_teleop/apptainer/run_bilateral.sh left_arm '$LEFT_LEADER_CAN' '$LEFT_FOLLOWER_CAN'"
 
 sleep "$START_DELAY_SEC"
 

@@ -68,7 +68,7 @@ test -x ../openarm_teleop/build/bilateral_control
 ```bash
 cd /home/nakamura/gitrepo/dora-openarm-data-collection
 
-ENABLE_CAMERA=1 CAMERA_MAP=front=/dev/video4,right_wrist=/dev/video6 \
+OUTPUT_BASE_DIR=/mnt/data/openarm_datasets ENABLE_CAMERA=1 CAMERA_MAP=front=/dev/video4,right_wrist=/dev/video6 \
   ./apptainer/run_openarm_teleop_udp_record.sh
 ```
 
@@ -93,24 +93,25 @@ NAME=pick_place_001 \
 起動ログでは、少なくとも次を確認してください。
 
 ```text
-[INFO] Home position: J1=15 deg backward, J2=15 deg outward, J4=0 rad
-[INFO] Left J7 tuning profile: validated
+[INFO] Home position: J1=0 deg backward, J2=0 deg outward, J4=0 rad
+[INFO] Bilateral J7 tuning profile: validated
+[INFO] Right J7 settings mirror the resolved left J7 settings.
 [INFO] Bilateral startup barrier validated: ...
 [INFO] Bilateral startup barrier released; starting control threads
 [INFO] Batch startup complete.
 ```
 
-通常起動では`AdjustPosition()`がJ4を曲げず`0 rad`に保ち、J1でアーム全体を後方へ
-`15 deg`移動したうえで、J2を外側へ`15 deg`開きます。左右は鏡像のため、内部では
-左J1を正・右J1を負、左J2を負・右J2を正の角度に設定します。
+通常起動では`AdjustPosition()`がleader/followerの左右アームJ1〜J7とグリッパーを、
+`openarm_v1_motor_zero`座標の`0`へ移動します。J1を後方へ動かすoffset、J2を外側へ開く
+offset、J4の曲げは既定では加えません。
 J7の自発運動、意図と逆方向の移動、振動、急加速が見られた場合は、直ちにCtrl+Cまたは
 電源遮断で停止してください。
 
-実機確認済みの既定値はJ1、J2ともに15度です。後方への角度は`HOME_J1_BACK_DEG`、
-外側への角度は`HOME_J2_OUT_DEG`で変更できます。
+既定値はJ1、J2ともに0度、J4は`0 rad`です。clearance確保のため意図的に変更する場合だけ、
+後方への角度を`HOME_J1_BACK_DEG`、外側への角度を`HOME_J2_OUT_DEG`で指定します。
 
 ```bash
-HOME_J1_BACK_DEG=15 HOME_J2_OUT_DEG=15 HOME_J4_RAD=0 \
+HOME_J1_BACK_DEG=0 HOME_J2_OUT_DEG=0 HOME_J4_RAD=0 \
   ENABLE_CAMERA=1 CAMERA_MAP=front=/dev/video4 \
   ./apptainer/run_openarm_teleop_udp_record.sh
 ```
@@ -163,29 +164,32 @@ ENABLE_CAMERA_PREVIEW=0 \
 ブラウザを複数開くと、クライアント数に比例してプレビュー帯域が増えます。通常は収録操作に使う
 1画面だけを開いてください。
 
-## 5. 左J7の固定設定
+## 5. 左右J7の固定設定
 
-左J7には実機確認済みの`validated`プロファイルが既定で適用されます。
-右アーム、左J1〜J6、グリッパーは変更しません。
+実機確認済みの左J7 `validated`プロファイルを、右J7にも既定で同じ値として適用します。
+左右のJ1〜J6とグリッパーは変更しません。
 
-| 項目 | can1 leader J7 | can3 follower J7 |
-|---|---:|---:|
-| Kp | `20.0` | `25.0` |
-| Kd | `0.2` | `0.2` |
-| gravity scale | `0.95` | `0.95` |
-| Fc scale | `0.25` | `0.25` |
-| Fv scale | `0.25` | `0.25` |
-| Fo scale | `0.15` | `0.15` |
-| 実効Fo | `-0.00885 Nm` | `-0.00885 Nm` |
+| 項目 | 左can1 leader J7 | 左can3 follower J7 | 右can0 leader J7 | 右can2 follower J7 |
+|---|---:|---:|---:|---:|
+| Kp | `20.0` | `25.0` | `20.0` | `25.0` |
+| Kd | `0.2` | `0.2` | `0.2` | `0.2` |
+| gravity scale | `0.95` | `0.95` | `0.95` | `0.95` |
+| Fc scale | `0.25` | `0.25` | `0.25` | `0.25` |
+| Fv scale | `0.25` | `0.25` | `0.25` | `0.25` |
+| Fo scale | `0.15` | `0.15` | `0.15` | `0.15` |
+| 実効Fo | `-0.00885 Nm` | `-0.00885 Nm` | `-0.00885 Nm` | `-0.00885 Nm` |
 
-通常起動ではJ7の環境変数を指定する必要はありません。Enactic公式値へ戻す場合だけ
-`LEFT_J7_TUNING_PROFILE=official`を指定します。
+通常起動ではJ7の環境変数を指定する必要はありません。右の各`RIGHT_*`設定は、対応する
+解決後の`LEFT_*`設定を継承します。このため左を個別調整した場合も、右を明示的に上書きしない限り
+同じ値が適用されます。Enactic公式値へ左右とも戻す場合だけ`J7_TUNING_PROFILE=official`を指定します。
 
 ```bash
-LEFT_J7_TUNING_PROFILE=official \
+J7_TUNING_PROFILE=official \
   ENABLE_CAMERA=1 CAMERA_MAP=front=/dev/video4 \
   ./apptainer/run_openarm_teleop_udp_record.sh
 ```
+
+既存の`LEFT_J7_TUNING_PROFILE`は互換aliasとして使用できます。
 
 ## 6. 収録結果
 
@@ -195,6 +199,29 @@ LEFT_J7_TUNING_PROFILE=official \
 - success LeRobotDataset: `<NAME>_success_lerobot/`
 - fail LeRobotDataset: `<NAME>_fail_lerobot/`
 - Rerun data: `<NAME>_success_lerobot_viz/`、`<NAME>_fail_lerobot_viz/`
+
+生成されるLeRobot Datasetの`meta/info.json`には、実機デプロイクラスと同じ
+`"robot_type": "bi_openarm_follower"`が記録されます。
+
+入力メタデータには、実機構成と変換契約としてOpenArm `v1.1`、description profile `v10`
+（`openarm_description 1.0.4`）、`openarm_v1_motor_zero`座標、radian、
+`joint_1`〜`joint_7`・`gripper`の順序を記録します。変換器はこの宣言が欠ける、または
+v2など別の値になっている場合、既定で変換を中止します。場当たり的なjoint offsetは適用しません。
+
+変換後の`openarm_conversion.json`には、radianからdegreeへの変換、left/right順、公式v1物理制限、
+LeRobotデプロイ時の安全制限、およびaction/observationの制限逸脱を記録します。逸脱値は学習データから
+削除・clipされません。既定では警告を出して変換を継続しますが、収録を不合格にする場合は次のように
+strict modeで起動します。
+
+```bash
+LEROBOT_LIMIT_POLICY=error LEROBOT_LIMIT_TOLERANCE_DEG=0.5 \
+  ENABLE_CAMERA=1 CAMERA_MAP=front=/dev/video4 \
+  ./apptainer/run_openarm_teleop_udp_record.sh
+```
+
+デプロイ側では左右それぞれに`side=left` / `side=right`を指定してください。現在のLeRobot実装は
+同じ物理制限内にある側別の安全制限でcommandをclipし、接続時にmotor zeroを書き換えません。
+full-size OpenArm v1/v1.1へ`lerobot-calibrate`は使用しません。
 
 fail episodeがない場合、fail側は作成されません。LeRobot変換を行わずOpenArmDatasetだけを
 保存する場合は`AUTO_CONVERT_LEROBOT=0`を付けて起動します。
@@ -225,7 +252,7 @@ OUTPUT_BASE_DIR=/mnt/data/openarm_datasets \
 保存先は必要に応じて作成され、書き込み可能かをCAN設定・アーム起動より前に検査します。リポジトリ
 外のpathはDora、LeRobot変換、可視化の各Apptainerへ同じ絶対pathでbindされます。
 `LEROBOT_*_OUTPUT_ROOT`を相対pathで上書きした場合も`OUTPUT_BASE_DIR`を基準に解決します。
-`J7_TRACE_SAMPLES`を有効にした場合のtraceも同じ場所へ保存します。
+J7のstartup traceも同じ場所へ保存します。
 
 外部保存した`.rrd`を後からViewerで開く場合も保存先を渡します。
 
@@ -299,24 +326,36 @@ apptainer build --fakeroot --force \
 |---|---|---|
 | `NAME` | dataset名 | timestamp付き自動生成 |
 | `OUTPUT_BASE_DIR` | OpenArm・LeRobot・Rerun dataの保存基準directory | リポジトリ直下 |
+| `USE_SUDO` | CAN・Apptainer操作にsudoを使用 | `1` |
 | `PORT` | UIの開始ポート | `8000` |
 | `CAMERA_MAP` | 保存名とdeviceの対応 | 未指定 |
 | `ENABLE_CAMERA_PREVIEW` | Web UIへ最新画像を表示 | `1` |
 | `CAMERA_PREVIEW_FPS` | Web UIの表示頻度（収録FPSには影響しない） | `10` |
 | `ENABLE_RERUN_PREVIEW` | テレオペ中のRerun転送 | `0` |
 | `RERUN_SERVER_ADDR` | Rerun Viewerのproxy URL | `rerun+http://127.0.0.1:9876/proxy` |
-| `HOME_J1_BACK_DEG` | J1で後方へ移動する角度（`0`〜`30`度） | `15` |
-| `HOME_J2_OUT_DEG` | J2で外側へ開く角度（`0`〜`30`度） | `15` |
+| `HOME_J1_BACK_DEG` | J1で後方へ移動する角度（`0`〜`30`度） | `0` |
+| `HOME_J2_OUT_DEG` | J2で外側へ開く角度（`0`〜`30`度） | `0` |
 | `HOME_J4_RAD` | J4のホーム角（`0`〜`2.443461 rad`） | `0` |
-| `LEFT_J7_TUNING_PROFILE` | `validated`または`official` | `validated` |
-| `J7_TRACE_SAMPLES` | 左J7起動traceのサンプル数 | `0` |
+| `J7_TUNING_PROFILE` | 左右J7へ適用する`validated`または`official` | `validated` |
+| `J7_TRACE_SAMPLES` | 左右J7起動traceのサンプル数（各controller） | `0` |
 | `AUTO_CONVERT_LEROBOT` | 終了後のLeRobot変換 | `1` |
+| `LEROBOT_ROBOT_TYPE` | `meta/info.json`へ記録するLeRobot実機クラス | `bi_openarm_follower` |
+| `LEROBOT_SOURCE_CONTRACT_POLICY` | v1.1座標メタデータ不一致時の`error`/`warn`/`ignore` | `error` |
+| `LEROBOT_LIMIT_POLICY` | 物理・デプロイ制限逸脱時の`error`/`warn`/`ignore` | `warn` |
+| `LEROBOT_LIMIT_TOLERANCE_DEG` | 関節制限監査の許容幅（degree） | `0.5` |
 | `AUTO_GENERATE_LEROBOT_VIZ` | Rerun data生成 | `1` |
 
 全オプションは次で確認できます。
 
 ```bash
 ./apptainer/run_openarm_teleop_udp_record.sh --help
+```
+
+CANが設定済みで、実行ユーザーが4つのSocketCANへ接続できる環境では、対話sudoなしでも起動できます。
+
+```bash
+USE_SUDO=0 CONFIGURE_CAN=0 \
+  ./apptainer/run_openarm_teleop_udp_record.sh
 ```
 
 ### J7 traceを採取する場合
@@ -330,6 +369,14 @@ python3 tools/analyze_j7_startup_trace.py j7_check_j7_trace
 ```
 
 traceは観測専用で、制御を安全化する機能ではありません。
+出力directoryには左右leader/followerの4ファイルが生成され、同じPDゲインとfeedforward設定が
+適用されたことを比較できます。
+
+### MIT commandの安全検査
+
+MIT commandに`NaN`/`Inf`、またはモーター固有の位置・速度・トルク制限外の値が
+生じた場合は、`[SAFETY] Rejecting MIT command`を出力します。そのcommandは送信せず、
+対象OpenArmのモーターを無効化します。
 
 ## 8. トラブルシューティング
 
@@ -358,5 +405,35 @@ CAN bitrate等の設定は通常、起動スクリプトが自動で行います
 ### ゼロ姿勢で関節角がずれている
 
 モーターのゼロ校正値へ場当たり的なoffsetを追加せず、teleopをすべて停止してから
-[OpenArm公式のzero position calibration](https://docs.openarm.dev/1.0/software/setup/motor-config/)
+[OpenArm公式のzero position calibration](https://docs.openarm.dev/software/setup/motor-config/)
 を1台ずつ実施してください。校正中は関節が機械ストッパーまで動くため、4台同時に実行しないでください。
+
+この文書のCAN mappingでは次の対応です。各commandの終了と姿勢を確認してから次へ進みます。
+
+```bash
+apptainer exec ../openarm_teleop/openarm_teleop.sif \
+  openarm-can-zero-position-calibration --canport can0 --arm-side right_arm  # right leader
+apptainer exec ../openarm_teleop/openarm_teleop.sif \
+  openarm-can-zero-position-calibration --canport can2 --arm-side right_arm  # right follower
+apptainer exec ../openarm_teleop/openarm_teleop.sif \
+  openarm-can-zero-position-calibration --canport can1 --arm-side left_arm   # left leader
+apptainer exec ../openarm_teleop/openarm_teleop.sif \
+  openarm-can-zero-position-calibration --canport can3 --arm-side left_arm   # left follower
+```
+
+校正直後に、4台が校正終了時のゼロ姿勢を物理的に保持している状態でtorque-off確認を行います。
+アームを先に支持してください。この環境ではOpenArm CAN 1.2.9 Python bindingのbatch受信がstate cacheを
+安定して更新しなかったため、次のscriptはLeRobotのDamiao transportからidempotentなdisableを1台ずつ
+再送し、対応する応答から状態を読みます。torque enable、MIT control、motor zero書き込みは行いません。
+`openarm-can-cli monitor`は内部でmotorをenableするため、この確認には使用しません。
+
+```bash
+mkdir -p calibration_logs
+./apptainer/verify_openarm_zero_state.sh \
+  --output-json calibration_logs/zero_after_calibration.json
+```
+
+既定では`can0 can2 can1 can3`の順に20 sampleを取得し、各関節の平均位置が±2 degree以内、
+最大絶対速度が3 degree/s以内、temperature付きのstate responseを受信できた場合に合格します。
+閾値超過は終了code 2、通信・実行errorは終了code 1です。torque off後にアームが動いた場合は
+現在姿勢がzeroではないため、閾値超過だけで校正失敗とは判定しないでください。

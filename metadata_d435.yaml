@@ -25,7 +25,14 @@ equipment:
   embodiments:
     arms:
       id: OpenArm
-      version: "2.0"
+      version: "1.1"
+      description_profile: v10
+      description_ref: "1.0.4"
+      coordinate_frame: openarm_v1_motor_zero
+      calibration_method: openarm_can_zero_position
+      motor_order: [joint_1, joint_2, joint_3, joint_4, joint_5, joint_6, joint_7, gripper]
+      position_unit: radian
+      velocity_unit: radian_per_second
     lifter:
       id: OpenArmCellLifter
       version: "1.0"

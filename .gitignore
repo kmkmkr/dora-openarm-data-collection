@@ -30,3 +30,8 @@ __pycache__/
 /can*_after.txt
 /can*_startup.log
 /openarm_teleop_udp_*/
+
+# Local robot calibration checks, logs, and recorded datasets.
+/calibration_check_*/
+/calibration_logs/
+/openarm_datasets/
