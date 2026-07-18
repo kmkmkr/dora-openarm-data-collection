@@ -51,6 +51,10 @@ LEROBOT_CAMERA_NAMES=${LEROBOT_CAMERA_NAMES:-}
 CONFIGURE_CAN=${CONFIGURE_CAN:-1}
 USE_SUDO=${USE_SUDO:-1}
 START_DELAY_SEC=${START_DELAY_SEC:-2}
+STARTUP_TRAJECTORY_PROFILE=${STARTUP_TRAJECTORY_PROFILE:-task_ready_20260718_180030}
+STARTUP_TRAJECTORY_SPEED=${STARTUP_TRAJECTORY_SPEED:-1.0}
+STARTUP_TRAJECTORY_BLEND_SEC=${STARTUP_TRAJECTORY_BLEND_SEC:-1.0}
+STARTUP_SYNC_HOST_DIR=""
 PORT=${PORT:-8000}
 AUTO_PORT=${AUTO_PORT:-1}
 CLEANUP_STALE_DORA=${CLEANUP_STALE_DORA:-1}
@@ -209,6 +213,9 @@ Environment overrides:
   HOME_J1_BACK_DEG=0  # 0..30; default keeps left/right J1 at motor zero
   HOME_J2_OUT_DEG=0   # 0..30; default keeps left/right J2 at motor zero
   HOME_J4_RAD=0       # 0..2.443461; default keeps the elbow straight
+  STARTUP_TRAJECTORY_PROFILE=task_ready_20260718_180030|none
+  STARTUP_TRAJECTORY_SPEED=1.0      # 0.1..2.0
+  STARTUP_TRAJECTORY_BLEND_SEC=1.0  # 0..10; blend from measured zero pose
   J7_TUNING_PROFILE=validated|official  # default: validated; applies to both sides
     validated: leader Kp=20, follower Kp=25 (official); gravity/Fc/Fv/Fo scales
                are 0.95/0.25/0.25/0.15 for both left and right J7.
@@ -346,6 +353,20 @@ container_path_arg() {
 validate_home_setting HOME_J1_BACK_DEG "$HOME_J1_BACK_DEG" 0 30 degrees
 validate_home_setting HOME_J2_OUT_DEG "$HOME_J2_OUT_DEG" 0 30 degrees
 validate_home_setting HOME_J4_RAD "$HOME_J4_RAD" 0 2.443461 radians
+validate_home_setting STARTUP_TRAJECTORY_SPEED "$STARTUP_TRAJECTORY_SPEED" 0.1 2.0 scale
+validate_home_setting STARTUP_TRAJECTORY_BLEND_SEC "$STARTUP_TRAJECTORY_BLEND_SEC" 0 10 seconds
+if [[ "$STARTUP_TRAJECTORY_PROFILE" != "none" &&
+      ! "$STARTUP_TRAJECTORY_PROFILE" =~ ^[A-Za-z0-9_.-]+$ ]]; then
+    echo "[ERROR] STARTUP_TRAJECTORY_PROFILE must be a simple profile name or none: $STARTUP_TRAJECTORY_PROFILE" >&2
+    exit 1
+fi
+if [[ "$STARTUP_TRAJECTORY_PROFILE" != "none" ]] &&
+    ! awk -v j1="$HOME_J1_BACK_DEG" -v j2="$HOME_J2_OUT_DEG" -v j4="$HOME_J4_RAD" \
+        'BEGIN { exit !(j1 == 0 && j2 == 0 && j4 == 0) }'; then
+    echo "[ERROR] The built-in startup trajectory was recorded from the zero home pose." >&2
+    echo "        Set HOME_J1_BACK_DEG=0 HOME_J2_OUT_DEG=0 HOME_J4_RAD=0, or disable it with STARTUP_TRAJECTORY_PROFILE=none." >&2
+    exit 1
+fi
 validate_j7_kp_override LEFT_LEADER_J7_KP "$LEFT_LEADER_J7_KP"
 validate_j7_kp_override LEFT_FOLLOWER_J7_KP "$LEFT_FOLLOWER_J7_KP"
 validate_j7_kp_override RIGHT_LEADER_J7_KP "$RIGHT_LEADER_J7_KP"
@@ -456,6 +477,10 @@ require_file() {
 require_file "$DORA_REPO/apptainer/dora_openarm_exec.sh"
 require_file "$OPENARM_TELEOP_REPO/apptainer/run_bilateral.sh"
 require_file "$OPENARM_TELEOP_SIF"
+if [[ "$STARTUP_TRAJECTORY_PROFILE" != "none" ]]; then
+    require_file "$OPENARM_TELEOP_REPO/config/startup_trajectories/$STARTUP_TRAJECTORY_PROFILE/right_arm.csv"
+    require_file "$OPENARM_TELEOP_REPO/config/startup_trajectories/$STARTUP_TRAJECTORY_PROFILE/left_arm.csv"
+fi
 
 if [[ "$ENABLE_CAMERA" == "1" && "${OPENARM_SG_VIDEO_REEXEC:-0}" != "1" && "$(id -gn)" != "video" ]]; then
     if id -nG | tr ' ' '\n' | grep -qx video && command -v sg >/dev/null 2>&1; then
@@ -1206,6 +1231,16 @@ stop_children() {
         kill "$KEEPALIVE_PID" 2>/dev/null || true
         wait "$KEEPALIVE_PID" 2>/dev/null || true
     fi
+
+    if [[ -n "$STARTUP_SYNC_HOST_DIR" ]]; then
+        "${SUDO[@]}" rm -f -- \
+            "$STARTUP_SYNC_HOST_DIR/right_arm.ready" \
+            "$STARTUP_SYNC_HOST_DIR/left_arm.ready" \
+            "$STARTUP_SYNC_HOST_DIR/right_arm.complete" \
+            "$STARTUP_SYNC_HOST_DIR/left_arm.complete" 2>/dev/null || true
+        rmdir -- "$STARTUP_SYNC_HOST_DIR" 2>/dev/null || true
+        STARTUP_SYNC_HOST_DIR=""
+    fi
 }
 
 on_signal() {
@@ -1233,6 +1268,34 @@ if [[ "$J7_TRACE_SAMPLES" != "0" ]]; then
     mkdir -p "$J7_TRACE_DIR"
     J7_TRACE_APPTAINER_ARGS+=" --env 'OPENARM_J7_TRACE_DIR=/workspace/j7_trace' --bind '$J7_TRACE_DIR':/workspace/j7_trace"
 fi
+STARTUP_TRAJECTORY_APPTAINER_ARGS="--env 'OPENARM_STARTUP_TRAJECTORY_PROFILE=$STARTUP_TRAJECTORY_PROFILE' --env 'OPENARM_STARTUP_TRAJECTORY_SPEED=$STARTUP_TRAJECTORY_SPEED' --env 'OPENARM_STARTUP_TRAJECTORY_BLEND_SEC=$STARTUP_TRAJECTORY_BLEND_SEC'"
+if [[ "$STARTUP_TRAJECTORY_PROFILE" != "none" ]]; then
+    STARTUP_SYNC_HOST_DIR=$(mktemp -d /tmp/openarm_startup_sync.XXXXXX)
+    STARTUP_TRAJECTORY_APPTAINER_ARGS+=" --env 'OPENARM_STARTUP_SYNC_DIR=/workspace/openarm_startup_sync' --bind '$STARTUP_SYNC_HOST_DIR':/workspace/openarm_startup_sync"
+fi
+
+wait_for_startup_trajectory_completion() {
+    local attempt
+    local right_pid=${PIDS[0]}
+    local left_pid=${PIDS[1]}
+
+    echo "[INFO] Waiting for synchronized startup trajectory replay to complete..."
+    for ((attempt = 0; attempt < 1800; ++attempt)); do
+        if [[ -f "$STARTUP_SYNC_HOST_DIR/right_arm.complete" &&
+              -f "$STARTUP_SYNC_HOST_DIR/left_arm.complete" ]]; then
+            echo "[INFO] Synchronized startup trajectory replay complete."
+            return 0
+        fi
+        if ! process_exists "$right_pid" || ! process_exists "$left_pid"; then
+            echo "[ERROR] A teleop process exited before startup trajectory completion." >&2
+            return 1
+        fi
+        sleep 0.1
+    done
+    echo "[ERROR] Timed out waiting for startup trajectory completion." >&2
+    return 1
+}
+
 RIGHT_J7_APPTAINER_ARGS="--env 'OPENARM_RIGHT_LEADER_J7_KP=$RIGHT_LEADER_J7_KP' --env 'OPENARM_RIGHT_FOLLOWER_J7_KP=$RIGHT_FOLLOWER_J7_KP' --env 'OPENARM_RIGHT_LEADER_J7_GRAVITY_SCALE=$RIGHT_LEADER_J7_GRAVITY_SCALE' --env 'OPENARM_RIGHT_FOLLOWER_J7_GRAVITY_SCALE=$RIGHT_FOLLOWER_J7_GRAVITY_SCALE' --env 'OPENARM_RIGHT_LEADER_J7_FC_SCALE=$RIGHT_LEADER_J7_FC_SCALE' --env 'OPENARM_RIGHT_FOLLOWER_J7_FC_SCALE=$RIGHT_FOLLOWER_J7_FC_SCALE' --env 'OPENARM_RIGHT_LEADER_J7_FV_SCALE=$RIGHT_LEADER_J7_FV_SCALE' --env 'OPENARM_RIGHT_FOLLOWER_J7_FV_SCALE=$RIGHT_FOLLOWER_J7_FV_SCALE' --env 'OPENARM_RIGHT_LEADER_J7_FO_SCALE=$RIGHT_LEADER_J7_FO_SCALE' --env 'OPENARM_RIGHT_FOLLOWER_J7_FO_SCALE=$RIGHT_FOLLOWER_J7_FO_SCALE' --env 'OPENARM_RIGHT_LEADER_J7_FO=$RIGHT_LEADER_J7_FO' --env 'OPENARM_RIGHT_FOLLOWER_J7_FO=$RIGHT_FOLLOWER_J7_FO'"
 LEFT_J7_APPTAINER_ARGS="--env 'OPENARM_LEFT_LEADER_J7_KP=$LEFT_LEADER_J7_KP' --env 'OPENARM_LEFT_FOLLOWER_J7_KP=$LEFT_FOLLOWER_J7_KP' --env 'OPENARM_LEFT_LEADER_J7_GRAVITY_SCALE=$LEFT_LEADER_J7_GRAVITY_SCALE' --env 'OPENARM_LEFT_FOLLOWER_J7_GRAVITY_SCALE=$LEFT_FOLLOWER_J7_GRAVITY_SCALE' --env 'OPENARM_LEFT_LEADER_J7_FC_SCALE=$LEFT_LEADER_J7_FC_SCALE' --env 'OPENARM_LEFT_FOLLOWER_J7_FC_SCALE=$LEFT_FOLLOWER_J7_FC_SCALE' --env 'OPENARM_LEFT_LEADER_J7_FV_SCALE=$LEFT_LEADER_J7_FV_SCALE' --env 'OPENARM_LEFT_FOLLOWER_J7_FV_SCALE=$LEFT_FOLLOWER_J7_FV_SCALE' --env 'OPENARM_LEFT_LEADER_J7_FO_SCALE=$LEFT_LEADER_J7_FO_SCALE' --env 'OPENARM_LEFT_FOLLOWER_J7_FO_SCALE=$LEFT_FOLLOWER_J7_FO_SCALE' --env 'OPENARM_LEFT_LEADER_J7_FO=$LEFT_LEADER_J7_FO' --env 'OPENARM_LEFT_FOLLOWER_J7_FO=$LEFT_FOLLOWER_J7_FO'"
 echo "[INFO] Dataset NAME=$NAME"
@@ -1254,6 +1317,7 @@ echo "[INFO] CAN mapping:"
 echo "       right: leader=$RIGHT_LEADER_CAN follower=$RIGHT_FOLLOWER_CAN telemetry_udp=50100"
 echo "       left : leader=$LEFT_LEADER_CAN follower=$LEFT_FOLLOWER_CAN telemetry_udp=50101"
 echo "[INFO] Home position: J1=${HOME_J1_BACK_DEG} deg backward, J2=${HOME_J2_OUT_DEG} deg outward, J4=${HOME_J4_RAD} rad"
+echo "[INFO] Startup trajectory: profile=$STARTUP_TRAJECTORY_PROFILE speed=$STARTUP_TRAJECTORY_SPEED blend=${STARTUP_TRAJECTORY_BLEND_SEC}s"
 echo "[INFO] Bilateral J7 tuning profile: $J7_TUNING_PROFILE"
 log_j7_pd_setting() {
     local side=$1
@@ -1338,12 +1402,16 @@ else
     echo "[INFO] Bilateral J7 startup trace: disabled"
 fi
 start_bg "openarm_teleop right" \
-    bash -lc "cd '$OPENARM_TELEOP_REPO' && exec ${SUDO[*]} apptainer exec $J7_TRACE_APPTAINER_ARGS $RIGHT_J7_APPTAINER_ARGS --env 'OPENARM_URDF_TMPDIR=/tmp/openarm_urdf_gen_right_arm_${UID}_$$' --env 'OPENARM_HOME_J1_BACK_DEG=$HOME_J1_BACK_DEG' --env 'OPENARM_HOME_J2_OUT_DEG=$HOME_J2_OUT_DEG' --env 'OPENARM_HOME_J4_RAD=$HOME_J4_RAD' --bind '$OPENARM_TELEOP_REPO':/workspace/openarm_teleop '$OPENARM_TELEOP_SIF' /workspace/openarm_teleop/apptainer/run_bilateral.sh right_arm '$RIGHT_LEADER_CAN' '$RIGHT_FOLLOWER_CAN'"
+    bash -lc "cd '$OPENARM_TELEOP_REPO' && exec ${SUDO[*]} apptainer exec $J7_TRACE_APPTAINER_ARGS $STARTUP_TRAJECTORY_APPTAINER_ARGS $RIGHT_J7_APPTAINER_ARGS --env 'OPENARM_URDF_TMPDIR=/tmp/openarm_urdf_gen_right_arm_${UID}_$$' --env 'OPENARM_HOME_J1_BACK_DEG=$HOME_J1_BACK_DEG' --env 'OPENARM_HOME_J2_OUT_DEG=$HOME_J2_OUT_DEG' --env 'OPENARM_HOME_J4_RAD=$HOME_J4_RAD' --bind '$OPENARM_TELEOP_REPO':/workspace/openarm_teleop '$OPENARM_TELEOP_SIF' /workspace/openarm_teleop/apptainer/run_bilateral.sh right_arm '$RIGHT_LEADER_CAN' '$RIGHT_FOLLOWER_CAN'"
 
 sleep "$START_DELAY_SEC"
 
 start_bg "openarm_teleop left" \
-    bash -lc "cd '$OPENARM_TELEOP_REPO' && exec ${SUDO[*]} apptainer exec $J7_TRACE_APPTAINER_ARGS $LEFT_J7_APPTAINER_ARGS --env 'OPENARM_URDF_TMPDIR=/tmp/openarm_urdf_gen_left_arm_${UID}_$$' --env 'OPENARM_HOME_J1_BACK_DEG=$HOME_J1_BACK_DEG' --env 'OPENARM_HOME_J2_OUT_DEG=$HOME_J2_OUT_DEG' --env 'OPENARM_HOME_J4_RAD=$HOME_J4_RAD' --bind '$OPENARM_TELEOP_REPO':/workspace/openarm_teleop '$OPENARM_TELEOP_SIF' /workspace/openarm_teleop/apptainer/run_bilateral.sh left_arm '$LEFT_LEADER_CAN' '$LEFT_FOLLOWER_CAN'"
+    bash -lc "cd '$OPENARM_TELEOP_REPO' && exec ${SUDO[*]} apptainer exec $J7_TRACE_APPTAINER_ARGS $STARTUP_TRAJECTORY_APPTAINER_ARGS $LEFT_J7_APPTAINER_ARGS --env 'OPENARM_URDF_TMPDIR=/tmp/openarm_urdf_gen_left_arm_${UID}_$$' --env 'OPENARM_HOME_J1_BACK_DEG=$HOME_J1_BACK_DEG' --env 'OPENARM_HOME_J2_OUT_DEG=$HOME_J2_OUT_DEG' --env 'OPENARM_HOME_J4_RAD=$HOME_J4_RAD' --bind '$OPENARM_TELEOP_REPO':/workspace/openarm_teleop '$OPENARM_TELEOP_SIF' /workspace/openarm_teleop/apptainer/run_bilateral.sh left_arm '$LEFT_LEADER_CAN' '$LEFT_FOLLOWER_CAN'"
+
+if [[ "$STARTUP_TRAJECTORY_PROFILE" != "none" ]]; then
+    wait_for_startup_trajectory_completion
+fi
 
 sleep "$START_DELAY_SEC"
 
