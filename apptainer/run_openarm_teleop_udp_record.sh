@@ -54,7 +54,12 @@ START_DELAY_SEC=${START_DELAY_SEC:-2}
 STARTUP_TRAJECTORY_PROFILE=${STARTUP_TRAJECTORY_PROFILE:-task_ready_20260718_180030}
 STARTUP_TRAJECTORY_SPEED=${STARTUP_TRAJECTORY_SPEED:-1.0}
 STARTUP_TRAJECTORY_BLEND_SEC=${STARTUP_TRAJECTORY_BLEND_SEC:-1.0}
+RETURN_TO_ZERO_ON_SHUTDOWN=${RETURN_TO_ZERO_ON_SHUTDOWN:-1}
+SHUTDOWN_REPLAY_SPEED=${SHUTDOWN_REPLAY_SPEED:-0.25}
+SHUTDOWN_TASK_POSE_BLEND_SEC=${SHUTDOWN_TASK_POSE_BLEND_SEC:-10.0}
+SHUTDOWN_TASK_POSE_WARN_RAD=${SHUTDOWN_TASK_POSE_WARN_RAD:-0.5}
 STARTUP_SYNC_HOST_DIR=""
+SHUTDOWN_CONFIRMATION_HANDLED=0
 PORT=${PORT:-8000}
 AUTO_PORT=${AUTO_PORT:-1}
 CLEANUP_STALE_DORA=${CLEANUP_STALE_DORA:-1}
@@ -216,6 +221,10 @@ Environment overrides:
   STARTUP_TRAJECTORY_PROFILE=task_ready_20260718_180030|none
   STARTUP_TRAJECTORY_SPEED=1.0      # 0.1..2.0
   STARTUP_TRAJECTORY_BLEND_SEC=1.0  # 0..10; blend from measured zero pose
+  RETURN_TO_ZERO_ON_SHUTDOWN=0|1   # reverse the startup path when teleoperation stops
+  SHUTDOWN_REPLAY_SPEED=0.25       # 0.1..1.0; recorded-path speed scale
+  SHUTDOWN_TASK_POSE_BLEND_SEC=10  # 1..60; current pose to task-ready pose
+  SHUTDOWN_TASK_POSE_WARN_RAD=0.5  # 0.1..pi; warn above this per-joint error
   J7_TUNING_PROFILE=validated|official  # default: validated; applies to both sides
     validated: leader Kp=20, follower Kp=25 (official); gravity/Fc/Fv/Fo scales
                are 0.95/0.25/0.25/0.15 for both left and right J7.
@@ -355,6 +364,10 @@ validate_home_setting HOME_J2_OUT_DEG "$HOME_J2_OUT_DEG" 0 30 degrees
 validate_home_setting HOME_J4_RAD "$HOME_J4_RAD" 0 2.443461 radians
 validate_home_setting STARTUP_TRAJECTORY_SPEED "$STARTUP_TRAJECTORY_SPEED" 0.1 2.0 scale
 validate_home_setting STARTUP_TRAJECTORY_BLEND_SEC "$STARTUP_TRAJECTORY_BLEND_SEC" 0 10 seconds
+validate_bool_setting RETURN_TO_ZERO_ON_SHUTDOWN "$RETURN_TO_ZERO_ON_SHUTDOWN"
+validate_home_setting SHUTDOWN_REPLAY_SPEED "$SHUTDOWN_REPLAY_SPEED" 0.1 1.0 scale
+validate_home_setting SHUTDOWN_TASK_POSE_BLEND_SEC "$SHUTDOWN_TASK_POSE_BLEND_SEC" 1 60 seconds
+validate_home_setting SHUTDOWN_TASK_POSE_WARN_RAD "$SHUTDOWN_TASK_POSE_WARN_RAD" 0.1 3.141592653589793 radians
 if [[ "$STARTUP_TRAJECTORY_PROFILE" != "none" &&
       ! "$STARTUP_TRAJECTORY_PROFILE" =~ ^[A-Za-z0-9_.-]+$ ]]; then
     echo "[ERROR] STARTUP_TRAJECTORY_PROFILE must be a simple profile name or none: $STARTUP_TRAJECTORY_PROFILE" >&2
@@ -1171,12 +1184,47 @@ signal_process_tree() {
     fi
 }
 
+handle_shutdown_return_confirmation() {
+    if [[ "$SHUTDOWN_CONFIRMATION_HANDLED" == "1" ||
+          -z "$STARTUP_SYNC_HOST_DIR" ||
+          ! -f "$STARTUP_SYNC_HOST_DIR/shutdown_return.decision_required" ]]; then
+        return
+    fi
+
+    local answer=""
+    echo "[WARN] One or more joints are farther from the task-ready pose than ${SHUTDOWN_TASK_POSE_WARN_RAD} rad." >&2
+    while true; do
+        if [[ ! -r /dev/tty ]] ||
+            ! IFS= read -r -p "Return all leader/follower arms to motor zero? [yes/no]: " answer </dev/tty; then
+            echo "[WARN] Interactive confirmation is unavailable; choosing no." >&2
+            answer=no
+        fi
+        case "${answer,,}" in
+            yes|y)
+                "${SUDO[@]}" touch "$STARTUP_SYNC_HOST_DIR/shutdown_return.approved"
+                echo "[INFO] Shutdown return approved."
+                break
+                ;;
+            no|n)
+                "${SUDO[@]}" touch "$STARTUP_SYNC_HOST_DIR/shutdown_return.declined"
+                echo "[INFO] Shutdown return declined; disabling motors in place."
+                break
+                ;;
+            *)
+                echo "Please answer yes or no." >&2
+                ;;
+        esac
+    done
+    SHUTDOWN_CONFIRMATION_HANDLED=1
+}
+
 wait_for_managed_children() {
     local attempts=$1
     local attempt
     local pid
     local running
     for ((attempt = 0; attempt < attempts; ++attempt)); do
+        handle_shutdown_return_confirmation
         running=0
         for pid in "${PIDS[@]}"; do
             if process_exists "$pid"; then
@@ -1205,7 +1253,15 @@ stop_children() {
         fi
     done
 
-    if ! wait_for_managed_children 50; then
+    local graceful_shutdown_attempts=50
+    if [[ "$STARTUP_TRAJECTORY_PROFILE" != "none" &&
+          "$RETURN_TO_ZERO_ON_SHUTDOWN" == "1" ]]; then
+        # The default return takes roughly 65 seconds: a 10-second blend followed
+        # by the recorded path at 0.25x speed. Allow ample margin before SIGTERM.
+        graceful_shutdown_attempts=1800
+        echo "[INFO] Waiting for automatic return to motor zero..."
+    fi
+    if ! wait_for_managed_children "$graceful_shutdown_attempts"; then
         echo "[WARN] Escalating child shutdown to SIGTERM."
         for pid in "${PIDS[@]}"; do
             if process_exists "$pid"; then
@@ -1237,7 +1293,14 @@ stop_children() {
             "$STARTUP_SYNC_HOST_DIR/right_arm.ready" \
             "$STARTUP_SYNC_HOST_DIR/left_arm.ready" \
             "$STARTUP_SYNC_HOST_DIR/right_arm.complete" \
-            "$STARTUP_SYNC_HOST_DIR/left_arm.complete" 2>/dev/null || true
+            "$STARTUP_SYNC_HOST_DIR/left_arm.complete" \
+            "$STARTUP_SYNC_HOST_DIR/right_arm.shutdown_ready" \
+            "$STARTUP_SYNC_HOST_DIR/left_arm.shutdown_ready" \
+            "$STARTUP_SYNC_HOST_DIR/right_arm.shutdown_check" \
+            "$STARTUP_SYNC_HOST_DIR/left_arm.shutdown_check" \
+            "$STARTUP_SYNC_HOST_DIR/shutdown_return.decision_required" \
+            "$STARTUP_SYNC_HOST_DIR/shutdown_return.approved" \
+            "$STARTUP_SYNC_HOST_DIR/shutdown_return.declined" 2>/dev/null || true
         rmdir -- "$STARTUP_SYNC_HOST_DIR" 2>/dev/null || true
         STARTUP_SYNC_HOST_DIR=""
     fi
@@ -1268,7 +1331,7 @@ if [[ "$J7_TRACE_SAMPLES" != "0" ]]; then
     mkdir -p "$J7_TRACE_DIR"
     J7_TRACE_APPTAINER_ARGS+=" --env 'OPENARM_J7_TRACE_DIR=/workspace/j7_trace' --bind '$J7_TRACE_DIR':/workspace/j7_trace"
 fi
-STARTUP_TRAJECTORY_APPTAINER_ARGS="--env 'OPENARM_STARTUP_TRAJECTORY_PROFILE=$STARTUP_TRAJECTORY_PROFILE' --env 'OPENARM_STARTUP_TRAJECTORY_SPEED=$STARTUP_TRAJECTORY_SPEED' --env 'OPENARM_STARTUP_TRAJECTORY_BLEND_SEC=$STARTUP_TRAJECTORY_BLEND_SEC'"
+STARTUP_TRAJECTORY_APPTAINER_ARGS="--env 'OPENARM_STARTUP_TRAJECTORY_PROFILE=$STARTUP_TRAJECTORY_PROFILE' --env 'OPENARM_STARTUP_TRAJECTORY_SPEED=$STARTUP_TRAJECTORY_SPEED' --env 'OPENARM_STARTUP_TRAJECTORY_BLEND_SEC=$STARTUP_TRAJECTORY_BLEND_SEC' --env 'OPENARM_RETURN_TO_ZERO_ON_SHUTDOWN=$RETURN_TO_ZERO_ON_SHUTDOWN' --env 'OPENARM_SHUTDOWN_REPLAY_SPEED=$SHUTDOWN_REPLAY_SPEED' --env 'OPENARM_SHUTDOWN_TASK_POSE_BLEND_SEC=$SHUTDOWN_TASK_POSE_BLEND_SEC' --env 'OPENARM_SHUTDOWN_TASK_POSE_WARN_RAD=$SHUTDOWN_TASK_POSE_WARN_RAD'"
 if [[ "$STARTUP_TRAJECTORY_PROFILE" != "none" ]]; then
     STARTUP_SYNC_HOST_DIR=$(mktemp -d /tmp/openarm_startup_sync.XXXXXX)
     STARTUP_TRAJECTORY_APPTAINER_ARGS+=" --env 'OPENARM_STARTUP_SYNC_DIR=/workspace/openarm_startup_sync' --bind '$STARTUP_SYNC_HOST_DIR':/workspace/openarm_startup_sync"
@@ -1318,6 +1381,12 @@ echo "       right: leader=$RIGHT_LEADER_CAN follower=$RIGHT_FOLLOWER_CAN teleme
 echo "       left : leader=$LEFT_LEADER_CAN follower=$LEFT_FOLLOWER_CAN telemetry_udp=50101"
 echo "[INFO] Home position: J1=${HOME_J1_BACK_DEG} deg backward, J2=${HOME_J2_OUT_DEG} deg outward, J4=${HOME_J4_RAD} rad"
 echo "[INFO] Startup trajectory: profile=$STARTUP_TRAJECTORY_PROFILE speed=$STARTUP_TRAJECTORY_SPEED blend=${STARTUP_TRAJECTORY_BLEND_SEC}s"
+if [[ "$STARTUP_TRAJECTORY_PROFILE" != "none" &&
+      "$RETURN_TO_ZERO_ON_SHUTDOWN" == "1" ]]; then
+    echo "[INFO] Shutdown return: enabled reverse_speed=$SHUTDOWN_REPLAY_SPEED task_pose_blend=${SHUTDOWN_TASK_POSE_BLEND_SEC}s warn=${SHUTDOWN_TASK_POSE_WARN_RAD}rad"
+else
+    echo "[INFO] Shutdown return: disabled"
+fi
 echo "[INFO] Bilateral J7 tuning profile: $J7_TUNING_PROFILE"
 log_j7_pd_setting() {
     local side=$1
