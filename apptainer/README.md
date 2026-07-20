@@ -1,13 +1,13 @@
 # OpenArm テレオペ収録（Apptainer）
 
-この文書では、`openarm_teleop`でbilateral controlを動かし、doraでUDP telemetryと
+この文書では、`openarm_teleop`でbilateralまたはunilateral controlを動かし、doraでUDP telemetryと
 カメラ画像を収録する推奨手順だけを説明します。通常は次の一括起動スクリプトを使用します。
 
 ```text
 apptainer/run_openarm_teleop_udp_record.sh
 ```
 
-このスクリプトがCAN設定、左右のbilateral control、dora recorder、UI、および収録後の
+このスクリプトがCAN設定、左右のteleop control、dora recorder、UI、および収録後の
 LeRobot変換をまとめて実行します。dora側からアームへ制御指令は送りません。
 
 ## 1. 前提
@@ -15,7 +15,7 @@ LeRobot変換をまとめて実行します。dora側からアームへ制御指
 リポジトリは次の配置を想定しています。
 
 ```text
-/home/nakamura/gitrepo/
+${HOME}/gitrepo/openarm-bilateral-teleop-lerobot-deploy/
 ├── dora-openarm-data-collection/
 ├── openarm_teleop/
 └── lerobot/                         # LeRobot変換・可視化を使う場合
@@ -36,7 +36,7 @@ CAN mappingは次のとおりです。
 dora側のApptainer imageとPython環境を準備します。
 
 ```bash
-cd /home/nakamura/gitrepo/dora-openarm-data-collection
+cd ${HOME}/gitrepo/openarm-bilateral-teleop-lerobot-deploy/dora-openarm-data-collection
 git submodule update --init --recursive
 
 apptainer build --fakeroot --force \
@@ -49,12 +49,13 @@ apptainer build --fakeroot --force \
   dataflow-openarm-teleop-udp-d435.yaml
 ```
 
-`openarm_teleop`側には、Apptainer imageと`bilateral_control`が必要です。
+`openarm_teleop`側には、Apptainer imageと使用するモードのcontrol binaryが必要です。
 
 ```bash
-cd /home/nakamura/gitrepo/dora-openarm-data-collection
+cd ${HOME}/gitrepo/openarm-bilateral-teleop-lerobot-deploy/dora-openarm-data-collection
 test -f ../openarm_teleop/openarm_teleop.sif
 test -x ../openarm_teleop/build/bilateral_control
+test -x ../openarm_teleop/build/unilateral_control
 ```
 
 未作成の場合は
@@ -66,7 +67,7 @@ test -x ../openarm_teleop/build/bilateral_control
 ### カメラあり（通常）
 
 ```bash
-cd /home/nakamura/gitrepo/dora-openarm-data-collection
+cd ${HOME}/gitrepo/openarm-bilateral-teleop-lerobot-deploy/dora-openarm-data-collection
 
 OUTPUT_BASE_DIR=/mnt/data/openarm_datasets ENABLE_CAMERA=1 CAMERA_MAP=front=/dev/video4,right_wrist=/dev/video6 \
   ./apptainer/run_openarm_teleop_udp_record.sh
@@ -78,9 +79,29 @@ OUTPUT_BASE_DIR=/mnt/data/openarm_datasets ENABLE_CAMERA=1 CAMERA_MAP=front=/dev
 ### カメラなし
 
 ```bash
-cd /home/nakamura/gitrepo/dora-openarm-data-collection
+cd ${HOME}/gitrepo/openarm-bilateral-teleop-lerobot-deploy/dora-openarm-data-collection
 ./apptainer/run_openarm_teleop_udp_record.sh
 ```
+
+### Unilateralテレオペ
+
+`TELEOP_MODE=unilateral`を付けると、左右ともleaderからfollowerへの一方向追従で起動します。
+操作反力はleaderへ返しませんが、UDP telemetry、Web UI、episode収録、LeRobot変換は
+bilateral modeと同じ形式で動作します。`TELEOP_MODE`を省略した場合は従来どおり
+`bilateral`です。
+
+```bash
+cd ${HOME}/gitrepo/openarm-bilateral-teleop-lerobot-deploy/dora-openarm-data-collection
+
+TELEOP_MODE=unilateral \
+  OUTPUT_BASE_DIR=/mnt/data/openarm_datasets \
+  ENABLE_CAMERA=1 \
+  CAMERA_MAP=left_wrist=/dev/video8,front=/dev/video4,right_wrist=/dev/video6 \
+  ./apptainer/run_openarm_teleop_udp_record.sh
+```
+
+起動ログの`[INFO] Teleop mode=unilateral`を確認してください。J7 startup traceは
+bilateral固有のため、unilateral modeでは`J7_TRACE_SAMPLES=0`のまま使用します。
 
 dataset名を固定する場合は`NAME`を追加します。
 
@@ -94,6 +115,7 @@ NAME=pick_place_001 \
 
 ```text
 [INFO] Home position: J1=0 deg backward, J2=0 deg outward, J4=0 rad
+[INFO] Teleop mode=bilateral
 [INFO] Bilateral J7 tuning profile: validated
 [INFO] Right J7 settings mirror the resolved left J7 settings.
 [INFO] Bilateral startup barrier validated: ...
@@ -103,7 +125,10 @@ NAME=pick_place_001 \
 
 通常起動では`AdjustPosition()`がleader/followerの左右アームJ1〜J7とグリッパーを、
 `openarm_v1_motor_zero`座標の`0`へ移動します。J1を後方へ動かすoffset、J2を外側へ開く
-offset、J4の曲げは既定では加えません。
+offset、J4の曲げは既定では加えません。その後、既定の
+`STARTUP_TRAJECTORY_PROFILE=task_ready_20260718_180030`を左右同期で再生し、各側のleaderと
+followerをタスク開始姿勢へ移動してからbilateral制御を開始します。
+左右両側の再生完了が確認されるまで、収録用のDora recorder/UIは起動しません。
 J7の自発運動、意図と逆方向の移動、振動、急加速が見られた場合は、直ちにCtrl+Cまたは
 電源遮断で停止してください。
 
@@ -112,9 +137,16 @@ J7の自発運動、意図と逆方向の移動、振動、急加速が見られ
 
 ```bash
 HOME_J1_BACK_DEG=0 HOME_J2_OUT_DEG=0 HOME_J4_RAD=0 \
+  STARTUP_TRAJECTORY_PROFILE=task_ready_20260718_180030 \
   ENABLE_CAMERA=1 CAMERA_MAP=front=/dev/video4 \
   ./apptainer/run_openarm_teleop_udp_record.sh
 ```
+
+従来どおりゼロ姿勢から直接bilateral制御を開始する場合は、
+`STARTUP_TRAJECTORY_PROFILE=none`を指定します。再生速度は
+`STARTUP_TRAJECTORY_SPEED`（`0.1`〜`2.0`）、ゼロ姿勢の実測値から収録軌道の先頭へ移る
+補間時間は`STARTUP_TRAJECTORY_BLEND_SEC`（`0`〜`10`秒）で変更できます。速度倍率を下げても
+モーターへの制御指令は常に1 kHzで送信し、100 Hzの収録点間を線形補間します。
 
 ## 4. Episodeを収録する
 
@@ -142,7 +174,8 @@ curl -X POST http://127.0.0.1:8000/quit
 ### ライブカメラを確認する
 
 カメラありで起動すると、同じUIに`CAMERA_MAP`の名前ごとのプレビューカードが自動追加されます。
-カードには最新画像、収録streamのFPS・jitter、解像度、最終画像の経過時間を表示します。1秒以上
+カードには表示名、DoraのCamera ID（例：`camera_front`）、V4L2 device（例：`/dev/video4`）、
+最新画像、収録streamのFPS・jitter、解像度、最終画像の経過時間を表示します。1秒以上
 画像が届かない場合は`STALE`になります。
 
 プレビューは既定で10 Hz、収録は`CAMERA_FPS`（既定30 Hz）のままです。FPS監視は全frameで行い、
@@ -268,7 +301,7 @@ OUTPUT_BASE_DIR=/mnt/data/openarm_datasets \
 別terminalでViewerを起動します。メモリ上限を必ず指定してください。
 
 ```bash
-cd /home/nakamura/gitrepo/dora-openarm-data-collection
+cd ${HOME}/gitrepo/openarm-bilateral-teleop-lerobot-deploy/dora-openarm-data-collection
 ./apptainer/rerun_viewer.sh --port 9876 \
   --memory-limit 512MB --server-memory-limit 256MB
 ```
@@ -276,7 +309,7 @@ cd /home/nakamura/gitrepo/dora-openarm-data-collection
 Viewerの起動後、収録側を`ENABLE_RERUN_PREVIEW=1`付きで開始します。
 
 ```bash
-cd /home/nakamura/gitrepo/dora-openarm-data-collection
+cd ${HOME}/gitrepo/openarm-bilateral-teleop-lerobot-deploy/dora-openarm-data-collection
 ENABLE_RERUN_PREVIEW=1 \
   ENABLE_CAMERA=1 CAMERA_MAP=front=/dev/video4,wrist1=/dev/video8 \
   ./apptainer/run_openarm_teleop_udp_record.sh
@@ -300,7 +333,7 @@ RERUN_SERVER_ADDR=rerun+http://127.0.0.1:9877/proxy \
 datasetや`.rrd`を指定せず、空のRerun ViewerとgRPC serverを起動する場合は次を実行します。
 
 ```bash
-cd /home/nakamura/gitrepo/dora-openarm-data-collection
+cd ${HOME}/gitrepo/openarm-bilateral-teleop-lerobot-deploy/dora-openarm-data-collection
 ./apptainer/rerun_viewer.sh
 ```
 
@@ -315,7 +348,7 @@ containerへ引き渡します。
 現在のdefinitionから再ビルドします。
 
 ```bash
-cd /home/nakamura/gitrepo/lerobot
+cd ${HOME}/gitrepo/openarm-bilateral-teleop-lerobot-deploy/lerobot
 apptainer build --fakeroot --force \
   apptainer/lerobot_openarm.sif apptainer/lerobot_openarm.def
 ```
@@ -336,6 +369,9 @@ apptainer build --fakeroot --force \
 | `HOME_J1_BACK_DEG` | J1で後方へ移動する角度（`0`〜`30`度） | `0` |
 | `HOME_J2_OUT_DEG` | J2で外側へ開く角度（`0`〜`30`度） | `0` |
 | `HOME_J4_RAD` | J4のホーム角（`0`〜`2.443461 rad`） | `0` |
+| `STARTUP_TRAJECTORY_PROFILE` | bilateral開始前に再生する組み込み軌道、または`none` | `task_ready_20260718_180030` |
+| `STARTUP_TRAJECTORY_SPEED` | 収録軌道の再生速度倍率（`0.1`〜`2.0`） | `1.0` |
+| `STARTUP_TRAJECTORY_BLEND_SEC` | ゼロ姿勢実測値から軌道先頭までの補間時間 | `1.0` |
 | `J7_TUNING_PROFILE` | 左右J7へ適用する`validated`または`official` | `validated` |
 | `J7_TRACE_SAMPLES` | 左右J7起動traceのサンプル数（各controller） | `0` |
 | `AUTO_CONVERT_LEROBOT` | 終了後のLeRobot変換 | `1` |
@@ -371,6 +407,45 @@ python3 tools/analyze_j7_startup_trace.py j7_check_j7_trace
 traceは観測専用で、制御を安全化する機能ではありません。
 出力directoryには左右leader/followerの4ファイルが生成され、同じPDゲインとfeedforward設定が
 適用されたことを比較できます。
+
+### 指定した1台だけをゼロ姿勢へ移動する
+
+ここで指定するIDはモーター共通のCAN arbitration IDではなく、`can0`のようなSocketCAN portです。
+teleop、Dora、LeRobotのcontrollerをすべて停止し、対象アームの周囲から人と障害物を除いてから
+次を実行します。確認promptには表示されたport名を入力します。
+
+```bash
+# 右leaderだけ
+./apptainer/move_openarm_to_zero.sh can0
+
+# 右followerだけ
+./apptainer/move_openarm_to_zero.sh can2
+
+# 左leaderだけ
+./apptainer/move_openarm_to_zero.sh can1
+
+# 左followerだけ
+./apptainer/move_openarm_to_zero.sh can3
+```
+
+scriptは指定portだけを開き、現在角度からJ1〜J7とgripperの保存済みmotor zero（0 degree）へ
+cubic smoothstepで移動します。既定の最大指令速度は`10 degree/s`で、移動時間は開始角度から
+自動計算されます。CAN応答欠落、開始時の運動、過速度、追従誤差、想定外の関節角を検出すると
+停止し、成功・失敗・Ctrl+Cのいずれでも最後に対象portのtorqueを無効化します。
+motor zeroの書き込みやzero calibrationは行いません。
+
+終了後も0姿勢を保持する必要がある場合は`--hold`を指定します。Ctrl+Cで保持を終了するとtorqueが
+無効になるため、アームを支えてください。
+
+```bash
+./apptainer/move_openarm_to_zero.sh can0 --hold
+```
+
+非対話実行では、port割り当てを別途確認した上で`--yes`を指定します。
+
+```bash
+./apptainer/move_openarm_to_zero.sh can0 --yes
+```
 
 ### MIT commandの安全検査
 

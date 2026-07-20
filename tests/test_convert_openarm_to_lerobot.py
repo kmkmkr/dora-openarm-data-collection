@@ -124,6 +124,10 @@ class TestLeRobotFeatureContract(unittest.TestCase):
             manifest["joint_limit_contract"]["physical"]["right"]["joint_6"],
             [-45.0, 45.0],
         )
+        self.assertEqual(
+            manifest["joint_limit_contract"]["deployment_safe"]["right"]["joint_6"],
+            [-45.0, 45.0],
+        )
 
     def test_source_metadata_must_declare_v1_motor_zero_contract(self) -> None:
         metadata = {
