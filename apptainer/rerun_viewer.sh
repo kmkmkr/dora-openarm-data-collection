@@ -3,7 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 DORA_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
-LEROBOT_ROOT="${LEROBOT_REPO:-/home/nakamura/gitrepo/lerobot}"
+LEROBOT_ROOT="${LEROBOT_REPO:-${HOME}/gitrepo/openarm-bilateral-teleop-lerobot-deploy/lerobot}"
 IMAGE="${LEROBOT_OPENARM_IMAGE:-${LEROBOT_ROOT}/apptainer/lerobot_openarm.sif}"
 
 if ! command -v apptainer >/dev/null 2>&1; then

@@ -5,8 +5,9 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 DORA_REPO=$(cd -- "$SCRIPT_DIR/.." && pwd)
 OUTPUT_BASE_DIR=${OUTPUT_BASE_DIR:-$DORA_REPO}
 
-OPENARM_TELEOP_REPO=${OPENARM_TELEOP_REPO:-/home/nakamura/gitrepo/openarm_teleop}
+OPENARM_TELEOP_REPO=${OPENARM_TELEOP_REPO:-${HOME}/gitrepo/openarm-bilateral-teleop-lerobot-deploy/openarm_teleop}
 OPENARM_TELEOP_SIF=${OPENARM_TELEOP_SIF:-$OPENARM_TELEOP_REPO/openarm_teleop.sif}
+TELEOP_MODE=${TELEOP_MODE:-bilateral}
 ENABLE_CAMERA=${ENABLE_CAMERA:-0}
 CAMERA_MAP=${CAMERA_MAP:-}
 CAMERA_NAME=${CAMERA_NAME:-d435}
@@ -47,6 +48,7 @@ fi
 CAMERA_NAMES=()
 CAMERA_PATHS=()
 CAMERA_NAMES_CSV=""
+CAMERA_DEVICE_MAP_CSV=""
 LEROBOT_CAMERA_NAMES=${LEROBOT_CAMERA_NAMES:-}
 CONFIGURE_CAN=${CONFIGURE_CAN:-1}
 USE_SUDO=${USE_SUDO:-1}
@@ -55,7 +57,7 @@ STARTUP_TRAJECTORY_PROFILE=${STARTUP_TRAJECTORY_PROFILE:-task_ready_20260718_180
 STARTUP_TRAJECTORY_SPEED=${STARTUP_TRAJECTORY_SPEED:-1.0}
 STARTUP_TRAJECTORY_BLEND_SEC=${STARTUP_TRAJECTORY_BLEND_SEC:-1.0}
 RETURN_TO_ZERO_ON_SHUTDOWN=${RETURN_TO_ZERO_ON_SHUTDOWN:-1}
-SHUTDOWN_REPLAY_SPEED=${SHUTDOWN_REPLAY_SPEED:-0.25}
+SHUTDOWN_REPLAY_SPEED=${SHUTDOWN_REPLAY_SPEED:-0.75}
 SHUTDOWN_TASK_POSE_BLEND_SEC=${SHUTDOWN_TASK_POSE_BLEND_SEC:-10.0}
 SHUTDOWN_TASK_POSE_WARN_RAD=${SHUTDOWN_TASK_POSE_WARN_RAD:-0.5}
 STARTUP_SYNC_HOST_DIR=""
@@ -214,12 +216,13 @@ Environment overrides:
   LEROBOT_LIMIT_POLICY=error|warn|ignore LEROBOT_LIMIT_TOLERANCE_DEG=0.5
   OPENARM_TELEOP_REPO=/path/to/openarm_teleop
   OPENARM_TELEOP_SIF=/path/to/openarm_teleop.sif
+  TELEOP_MODE=bilateral|unilateral  # default: bilateral; unilateral is leader-to-follower only
   RIGHT_LEADER_CAN=can0 LEFT_LEADER_CAN=can1 RIGHT_FOLLOWER_CAN=can2 LEFT_FOLLOWER_CAN=can3
   HOME_J1_BACK_DEG=0  # 0..30; default keeps left/right J1 at motor zero
   HOME_J2_OUT_DEG=0   # 0..30; default keeps left/right J2 at motor zero
   HOME_J4_RAD=0       # 0..2.443461; default keeps the elbow straight
   STARTUP_TRAJECTORY_PROFILE=task_ready_20260718_180030|none
-  STARTUP_TRAJECTORY_SPEED=1.0      # 0.1..2.0
+  STARTUP_TRAJECTORY_SPEED=1.0      # 0.1..2.0; bilateral mode only
   STARTUP_TRAJECTORY_BLEND_SEC=1.0  # 0..10; blend from measured zero pose
   RETURN_TO_ZERO_ON_SHUTDOWN=0|1   # reverse the startup path when teleoperation stops
   SHUTDOWN_REPLAY_SPEED=0.25       # 0.1..1.0; recorded-path speed scale
@@ -249,7 +252,7 @@ Environment overrides:
   RIGHT_LEADER_J7_FO_SCALE=0..1 RIGHT_FOLLOWER_J7_FO_SCALE=0..1
   RIGHT_LEADER_J7_FO=<Nm> RIGHT_FOLLOWER_J7_FO=<Nm>
     RIGHT_* defaults to the corresponding resolved LEFT_* value.
-  J7_TRACE_SAMPLES=0..10000  # optional; capture first bilateral-control J7 cycles on both sides
+  J7_TRACE_SAMPLES=0..10000  # optional; bilateral mode only
   J7_TRACE_DIR=/absolute/path  # default: <OUTPUT_BASE_DIR>/<NAME>_j7_trace
 
 After this script starts, operate episodes manually from the printed UI URL
@@ -261,6 +264,14 @@ if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
     usage
     exit 0
 fi
+
+case "$TELEOP_MODE" in
+    bilateral|unilateral) ;;
+    *)
+        echo "[ERROR] TELEOP_MODE must be bilateral or unilateral: $TELEOP_MODE" >&2
+        exit 1
+        ;;
+esac
 
 NUMBER_RE='^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]+)?$'
 validate_j7_kp_override() {
@@ -373,7 +384,7 @@ if [[ "$STARTUP_TRAJECTORY_PROFILE" != "none" &&
     echo "[ERROR] STARTUP_TRAJECTORY_PROFILE must be a simple profile name or none: $STARTUP_TRAJECTORY_PROFILE" >&2
     exit 1
 fi
-if [[ "$STARTUP_TRAJECTORY_PROFILE" != "none" ]] &&
+if [[ "$TELEOP_MODE" == "bilateral" && "$STARTUP_TRAJECTORY_PROFILE" != "none" ]] &&
     ! awk -v j1="$HOME_J1_BACK_DEG" -v j2="$HOME_J2_OUT_DEG" -v j4="$HOME_J4_RAD" \
         'BEGIN { exit !(j1 == 0 && j2 == 0 && j4 == 0) }'; then
     echo "[ERROR] The built-in startup trajectory was recorded from the zero home pose." >&2
@@ -454,6 +465,10 @@ if [[ ! "$J7_TRACE_SAMPLES" =~ ^[0-9]+$ ]] ||
     exit 1
 fi
 J7_TRACE_SAMPLES=$((10#$J7_TRACE_SAMPLES))
+if [[ "$TELEOP_MODE" == "unilateral" && "$J7_TRACE_SAMPLES" != "0" ]]; then
+    echo "[ERROR] J7_TRACE_SAMPLES is supported only when TELEOP_MODE=bilateral" >&2
+    exit 1
+fi
 if [[ "$J7_TRACE_SAMPLES" != "0" && "$J7_TRACE_DIR" != /* ]]; then
     echo "[ERROR] J7_TRACE_DIR must be an absolute path: $J7_TRACE_DIR" >&2
     exit 1
@@ -488,9 +503,11 @@ require_file() {
 }
 
 require_file "$DORA_REPO/apptainer/dora_openarm_exec.sh"
-require_file "$OPENARM_TELEOP_REPO/apptainer/run_bilateral.sh"
+OPENARM_TELEOP_LAUNCHER="$OPENARM_TELEOP_REPO/apptainer/run_${TELEOP_MODE}.sh"
+OPENARM_TELEOP_CONTAINER_LAUNCHER="/workspace/openarm_teleop/apptainer/run_${TELEOP_MODE}.sh"
+require_file "$OPENARM_TELEOP_LAUNCHER"
 require_file "$OPENARM_TELEOP_SIF"
-if [[ "$STARTUP_TRAJECTORY_PROFILE" != "none" ]]; then
+if [[ "$TELEOP_MODE" == "bilateral" && "$STARTUP_TRAJECTORY_PROFILE" != "none" ]]; then
     require_file "$OPENARM_TELEOP_REPO/config/startup_trajectories/$STARTUP_TRAJECTORY_PROFILE/right_arm.csv"
     require_file "$OPENARM_TELEOP_REPO/config/startup_trajectories/$STARTUP_TRAJECTORY_PROFILE/left_arm.csv"
 fi
@@ -596,10 +613,23 @@ join_camera_names_csv() {
     printf '%s\n' "$joined"
 }
 
+join_camera_device_map_csv() {
+    local joined=""
+    local idx
+    for idx in "${!CAMERA_NAMES[@]}"; do
+        if [[ -n "$joined" ]]; then
+            joined+=","
+        fi
+        joined+="${CAMERA_NAMES[$idx]}=${CAMERA_PATHS[$idx]}"
+    done
+    printf '%s\n' "$joined"
+}
+
 parse_camera_config() {
     CAMERA_NAMES=()
     CAMERA_PATHS=()
     CAMERA_NAMES_CSV=""
+    CAMERA_DEVICE_MAP_CSV=""
 
     if [[ "$ENABLE_CAMERA" != "1" ]]; then
         return
@@ -676,6 +706,7 @@ nodes:
       METADATA_FILE: "metadata_d435.yaml"
       AUTO_ARM_START: "no"
       CAMERA_NAMES: "${CAMERA_NAMES_CSV}"
+      CAMERA_DEVICE_MAP: "${CAMERA_DEVICE_MAP_CSV}"
       ENABLE_CAMERA_PREVIEW: "${ENABLE_CAMERA_PREVIEW}"
       CAMERA_PREVIEW_FPS: "${CAMERA_PREVIEW_FPS}"
     inputs:
@@ -995,6 +1026,7 @@ cleanup_stale_udp_receivers() {
 parse_camera_config
 grant_camera_acl
 preflight_camera
+CAMERA_DEVICE_MAP_CSV=$(join_camera_device_map_csv)
 preflight_rerun_preview
 write_camera_dataflow
 build_rerun_preview_node
@@ -1254,7 +1286,8 @@ stop_children() {
     done
 
     local graceful_shutdown_attempts=50
-    if [[ "$STARTUP_TRAJECTORY_PROFILE" != "none" &&
+    if [[ "$TELEOP_MODE" == "bilateral" &&
+          "$STARTUP_TRAJECTORY_PROFILE" != "none" &&
           "$RETURN_TO_ZERO_ON_SHUTDOWN" == "1" ]]; then
         # The default return takes roughly 65 seconds: a 10-second blend followed
         # by the recorded path at 0.25x speed. Allow ample margin before SIGTERM.
@@ -1332,16 +1365,14 @@ if [[ "$J7_TRACE_SAMPLES" != "0" ]]; then
     J7_TRACE_APPTAINER_ARGS+=" --env 'OPENARM_J7_TRACE_DIR=/workspace/j7_trace' --bind '$J7_TRACE_DIR':/workspace/j7_trace"
 fi
 STARTUP_TRAJECTORY_APPTAINER_ARGS="--env 'OPENARM_STARTUP_TRAJECTORY_PROFILE=$STARTUP_TRAJECTORY_PROFILE' --env 'OPENARM_STARTUP_TRAJECTORY_SPEED=$STARTUP_TRAJECTORY_SPEED' --env 'OPENARM_STARTUP_TRAJECTORY_BLEND_SEC=$STARTUP_TRAJECTORY_BLEND_SEC' --env 'OPENARM_RETURN_TO_ZERO_ON_SHUTDOWN=$RETURN_TO_ZERO_ON_SHUTDOWN' --env 'OPENARM_SHUTDOWN_REPLAY_SPEED=$SHUTDOWN_REPLAY_SPEED' --env 'OPENARM_SHUTDOWN_TASK_POSE_BLEND_SEC=$SHUTDOWN_TASK_POSE_BLEND_SEC' --env 'OPENARM_SHUTDOWN_TASK_POSE_WARN_RAD=$SHUTDOWN_TASK_POSE_WARN_RAD'"
-if [[ "$STARTUP_TRAJECTORY_PROFILE" != "none" ]]; then
+if [[ "$TELEOP_MODE" == "bilateral" && "$STARTUP_TRAJECTORY_PROFILE" != "none" ]]; then
     STARTUP_SYNC_HOST_DIR=$(mktemp -d /tmp/openarm_startup_sync.XXXXXX)
     STARTUP_TRAJECTORY_APPTAINER_ARGS+=" --env 'OPENARM_STARTUP_SYNC_DIR=/workspace/openarm_startup_sync' --bind '$STARTUP_SYNC_HOST_DIR':/workspace/openarm_startup_sync"
 fi
-
 wait_for_startup_trajectory_completion() {
     local attempt
     local right_pid=${PIDS[0]}
     local left_pid=${PIDS[1]}
-
     echo "[INFO] Waiting for synchronized startup trajectory replay to complete..."
     for ((attempt = 0; attempt < 1800; ++attempt)); do
         if [[ -f "$STARTUP_SYNC_HOST_DIR/right_arm.complete" &&
@@ -1358,11 +1389,11 @@ wait_for_startup_trajectory_completion() {
     echo "[ERROR] Timed out waiting for startup trajectory completion." >&2
     return 1
 }
-
 RIGHT_J7_APPTAINER_ARGS="--env 'OPENARM_RIGHT_LEADER_J7_KP=$RIGHT_LEADER_J7_KP' --env 'OPENARM_RIGHT_FOLLOWER_J7_KP=$RIGHT_FOLLOWER_J7_KP' --env 'OPENARM_RIGHT_LEADER_J7_GRAVITY_SCALE=$RIGHT_LEADER_J7_GRAVITY_SCALE' --env 'OPENARM_RIGHT_FOLLOWER_J7_GRAVITY_SCALE=$RIGHT_FOLLOWER_J7_GRAVITY_SCALE' --env 'OPENARM_RIGHT_LEADER_J7_FC_SCALE=$RIGHT_LEADER_J7_FC_SCALE' --env 'OPENARM_RIGHT_FOLLOWER_J7_FC_SCALE=$RIGHT_FOLLOWER_J7_FC_SCALE' --env 'OPENARM_RIGHT_LEADER_J7_FV_SCALE=$RIGHT_LEADER_J7_FV_SCALE' --env 'OPENARM_RIGHT_FOLLOWER_J7_FV_SCALE=$RIGHT_FOLLOWER_J7_FV_SCALE' --env 'OPENARM_RIGHT_LEADER_J7_FO_SCALE=$RIGHT_LEADER_J7_FO_SCALE' --env 'OPENARM_RIGHT_FOLLOWER_J7_FO_SCALE=$RIGHT_FOLLOWER_J7_FO_SCALE' --env 'OPENARM_RIGHT_LEADER_J7_FO=$RIGHT_LEADER_J7_FO' --env 'OPENARM_RIGHT_FOLLOWER_J7_FO=$RIGHT_FOLLOWER_J7_FO'"
 LEFT_J7_APPTAINER_ARGS="--env 'OPENARM_LEFT_LEADER_J7_KP=$LEFT_LEADER_J7_KP' --env 'OPENARM_LEFT_FOLLOWER_J7_KP=$LEFT_FOLLOWER_J7_KP' --env 'OPENARM_LEFT_LEADER_J7_GRAVITY_SCALE=$LEFT_LEADER_J7_GRAVITY_SCALE' --env 'OPENARM_LEFT_FOLLOWER_J7_GRAVITY_SCALE=$LEFT_FOLLOWER_J7_GRAVITY_SCALE' --env 'OPENARM_LEFT_LEADER_J7_FC_SCALE=$LEFT_LEADER_J7_FC_SCALE' --env 'OPENARM_LEFT_FOLLOWER_J7_FC_SCALE=$LEFT_FOLLOWER_J7_FC_SCALE' --env 'OPENARM_LEFT_LEADER_J7_FV_SCALE=$LEFT_LEADER_J7_FV_SCALE' --env 'OPENARM_LEFT_FOLLOWER_J7_FV_SCALE=$LEFT_FOLLOWER_J7_FV_SCALE' --env 'OPENARM_LEFT_LEADER_J7_FO_SCALE=$LEFT_LEADER_J7_FO_SCALE' --env 'OPENARM_LEFT_FOLLOWER_J7_FO_SCALE=$LEFT_FOLLOWER_J7_FO_SCALE' --env 'OPENARM_LEFT_LEADER_J7_FO=$LEFT_LEADER_J7_FO' --env 'OPENARM_LEFT_FOLLOWER_J7_FO=$LEFT_FOLLOWER_J7_FO'"
 echo "[INFO] Dataset NAME=$NAME"
 echo "[INFO] Output base directory=$OUTPUT_BASE_DIR"
+echo "[INFO] Teleop mode=$TELEOP_MODE"
 echo "[INFO] Dataflow=$DORA_DATAFLOW"
 echo "[INFO] UI URL=http://127.0.0.1:$PORT"
 if [[ "$ENABLE_CAMERA" == "1" ]]; then
@@ -1380,14 +1411,19 @@ echo "[INFO] CAN mapping:"
 echo "       right: leader=$RIGHT_LEADER_CAN follower=$RIGHT_FOLLOWER_CAN telemetry_udp=50100"
 echo "       left : leader=$LEFT_LEADER_CAN follower=$LEFT_FOLLOWER_CAN telemetry_udp=50101"
 echo "[INFO] Home position: J1=${HOME_J1_BACK_DEG} deg backward, J2=${HOME_J2_OUT_DEG} deg outward, J4=${HOME_J4_RAD} rad"
-echo "[INFO] Startup trajectory: profile=$STARTUP_TRAJECTORY_PROFILE speed=$STARTUP_TRAJECTORY_SPEED blend=${STARTUP_TRAJECTORY_BLEND_SEC}s"
-if [[ "$STARTUP_TRAJECTORY_PROFILE" != "none" &&
-      "$RETURN_TO_ZERO_ON_SHUTDOWN" == "1" ]]; then
-    echo "[INFO] Shutdown return: enabled reverse_speed=$SHUTDOWN_REPLAY_SPEED task_pose_blend=${SHUTDOWN_TASK_POSE_BLEND_SEC}s warn=${SHUTDOWN_TASK_POSE_WARN_RAD}rad"
+if [[ "$TELEOP_MODE" == "bilateral" ]]; then
+    echo "[INFO] Startup trajectory: profile=$STARTUP_TRAJECTORY_PROFILE speed=$STARTUP_TRAJECTORY_SPEED blend=${STARTUP_TRAJECTORY_BLEND_SEC}s"
+    if [[ "$STARTUP_TRAJECTORY_PROFILE" != "none" &&
+          "$RETURN_TO_ZERO_ON_SHUTDOWN" == "1" ]]; then
+        echo "[INFO] Shutdown return: enabled reverse_speed=$SHUTDOWN_REPLAY_SPEED task_pose_blend=${SHUTDOWN_TASK_POSE_BLEND_SEC}s warn=${SHUTDOWN_TASK_POSE_WARN_RAD}rad"
+    else
+        echo "[INFO] Shutdown return: disabled"
+    fi
 else
-    echo "[INFO] Shutdown return: disabled"
+    echo "[INFO] Startup trajectory: unsupported in unilateral mode (ignored)"
+    echo "[INFO] Shutdown return: unsupported in unilateral mode (disabled)"
 fi
-echo "[INFO] Bilateral J7 tuning profile: $J7_TUNING_PROFILE"
+echo "[INFO] ${TELEOP_MODE^} J7 tuning profile: $J7_TUNING_PROFILE"
 log_j7_pd_setting() {
     local side=$1
     local role=$2
@@ -1467,22 +1503,24 @@ if [[ "$J7_TRACE_SAMPLES" != "0" ]]; then
     echo "       host directory=$J7_TRACE_DIR"
     echo "       files=right_arm_{leader,follower}_j7_startup.csv"
     echo "             left_arm_{leader,follower}_j7_startup.csv"
-else
+elif [[ "$TELEOP_MODE" == "bilateral" ]]; then
     echo "[INFO] Bilateral J7 startup trace: disabled"
+else
+    echo "[INFO] Unilateral J7 startup trace: unsupported (disabled)"
 fi
-start_bg "openarm_teleop right" \
-    bash -lc "cd '$OPENARM_TELEOP_REPO' && exec ${SUDO[*]} apptainer exec $J7_TRACE_APPTAINER_ARGS $STARTUP_TRAJECTORY_APPTAINER_ARGS $RIGHT_J7_APPTAINER_ARGS --env 'OPENARM_URDF_TMPDIR=/tmp/openarm_urdf_gen_right_arm_${UID}_$$' --env 'OPENARM_HOME_J1_BACK_DEG=$HOME_J1_BACK_DEG' --env 'OPENARM_HOME_J2_OUT_DEG=$HOME_J2_OUT_DEG' --env 'OPENARM_HOME_J4_RAD=$HOME_J4_RAD' --bind '$OPENARM_TELEOP_REPO':/workspace/openarm_teleop '$OPENARM_TELEOP_SIF' /workspace/openarm_teleop/apptainer/run_bilateral.sh right_arm '$RIGHT_LEADER_CAN' '$RIGHT_FOLLOWER_CAN'"
+start_bg "openarm_teleop $TELEOP_MODE right" \
+    bash -lc "cd '$OPENARM_TELEOP_REPO' && exec ${SUDO[*]} apptainer exec $J7_TRACE_APPTAINER_ARGS $STARTUP_TRAJECTORY_APPTAINER_ARGS $RIGHT_J7_APPTAINER_ARGS --env 'OPENARM_URDF_TMPDIR=/tmp/openarm_urdf_gen_right_arm_${UID}_$$' --env 'OPENARM_HOME_J1_BACK_DEG=$HOME_J1_BACK_DEG' --env 'OPENARM_HOME_J2_OUT_DEG=$HOME_J2_OUT_DEG' --env 'OPENARM_HOME_J4_RAD=$HOME_J4_RAD' --bind '$OPENARM_TELEOP_REPO':/workspace/openarm_teleop '$OPENARM_TELEOP_SIF' '$OPENARM_TELEOP_CONTAINER_LAUNCHER' right_arm '$RIGHT_LEADER_CAN' '$RIGHT_FOLLOWER_CAN'"
 
 sleep "$START_DELAY_SEC"
 
-start_bg "openarm_teleop left" \
-    bash -lc "cd '$OPENARM_TELEOP_REPO' && exec ${SUDO[*]} apptainer exec $J7_TRACE_APPTAINER_ARGS $STARTUP_TRAJECTORY_APPTAINER_ARGS $LEFT_J7_APPTAINER_ARGS --env 'OPENARM_URDF_TMPDIR=/tmp/openarm_urdf_gen_left_arm_${UID}_$$' --env 'OPENARM_HOME_J1_BACK_DEG=$HOME_J1_BACK_DEG' --env 'OPENARM_HOME_J2_OUT_DEG=$HOME_J2_OUT_DEG' --env 'OPENARM_HOME_J4_RAD=$HOME_J4_RAD' --bind '$OPENARM_TELEOP_REPO':/workspace/openarm_teleop '$OPENARM_TELEOP_SIF' /workspace/openarm_teleop/apptainer/run_bilateral.sh left_arm '$LEFT_LEADER_CAN' '$LEFT_FOLLOWER_CAN'"
+start_bg "openarm_teleop $TELEOP_MODE left" \
+    bash -lc "cd '$OPENARM_TELEOP_REPO' && exec ${SUDO[*]} apptainer exec $J7_TRACE_APPTAINER_ARGS $STARTUP_TRAJECTORY_APPTAINER_ARGS $LEFT_J7_APPTAINER_ARGS --env 'OPENARM_URDF_TMPDIR=/tmp/openarm_urdf_gen_left_arm_${UID}_$$' --env 'OPENARM_HOME_J1_BACK_DEG=$HOME_J1_BACK_DEG' --env 'OPENARM_HOME_J2_OUT_DEG=$HOME_J2_OUT_DEG' --env 'OPENARM_HOME_J4_RAD=$HOME_J4_RAD' --bind '$OPENARM_TELEOP_REPO':/workspace/openarm_teleop '$OPENARM_TELEOP_SIF' '$OPENARM_TELEOP_CONTAINER_LAUNCHER' left_arm '$LEFT_LEADER_CAN' '$LEFT_FOLLOWER_CAN'"
 
-if [[ "$STARTUP_TRAJECTORY_PROFILE" != "none" ]]; then
+sleep "$START_DELAY_SEC"
+
+if [[ "$TELEOP_MODE" == "bilateral" && "$STARTUP_TRAJECTORY_PROFILE" != "none" ]]; then
     wait_for_startup_trajectory_completion
 fi
-
-sleep "$START_DELAY_SEC"
 
 start_bg "dora UDP recorder" \
     bash -lc "cd '$DORA_REPO' && export NAME='$NAME' DIRECTORY='$DIRECTORY' OUTPUT_BASE_DIR='$OUTPUT_BASE_DIR' PORT='$PORT' IMAGE_WIDTH='$CAMERA_WIDTH' IMAGE_HEIGHT='$CAMERA_HEIGHT' CAMERA_FPS='$CAMERA_FPS' CAMERA_FOURCC='$CAMERA_FOURCC' JPEG_QUALITY='$CAMERA_JPEG_QUALITY'; if [[ '$DORA_RECORDER_BIND_DEV' == '1' ]]; then export DORA_OPENARM_BIND_DEV=1; else unset DORA_OPENARM_BIND_DEV; fi; if [[ '$DORA_RECORDER_WITH_SUDO' == '1' ]]; then exec ${SUDO_E[*]} ./apptainer/dora_openarm_exec.sh dora run '$DORA_DATAFLOW'; else exec ./apptainer/dora_openarm_exec.sh dora run '$DORA_DATAFLOW'; fi"

@@ -23,6 +23,7 @@ nodes:
       METADATA_FILE: "metadata_d435.yaml"
       AUTO_ARM_START: "no"
       CAMERA_NAMES: "d435"
+      CAMERA_DEVICE_MAP: "d435=/dev/video4"
       ENABLE_CAMERA_PREVIEW: "1"
       CAMERA_PREVIEW_FPS: "10"
     inputs:

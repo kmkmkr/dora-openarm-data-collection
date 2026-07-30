@@ -23,6 +23,7 @@ nodes:
       METADATA_FILE: "metadata_no_camera.yaml"
       AUTO_ARM_START: "no"
       CAMERA_NAMES: ""
+      CAMERA_DEVICE_MAP: ""
       ENABLE_CAMERA_PREVIEW: "0"
     inputs:
       tick: dora/timer/secs/1

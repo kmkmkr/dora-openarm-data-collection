@@ -16,8 +16,8 @@ location: Lab
 operator: Tester
 
 tasks:
-  - prompt: Pick a spoon.
-    description: Pick a spoon on a table.
+  - prompt: Pick up the large green gear and place it in the red recessed area of the blue board.
+    description: Pick up the large green gear and place it in the red recessed area of the blue board.
 
 equipment:
   id: Test

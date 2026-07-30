@@ -67,10 +67,14 @@ test -x ../openarm_teleop/build/unilateral_control
 ### カメラあり（通常）
 
 ```bash
-cd ${HOME}/gitrepo/openarm-bilateral-teleop-lerobot-deploy/dora-openarm-data-collection
+cd "${HOME}/gitrepo/openarm-bilateral-teleop-lerobot-deploy/dora-openarm-data-collection"
 
-OUTPUT_BASE_DIR=/mnt/data/openarm_datasets ENABLE_CAMERA=1 CAMERA_MAP=front=/dev/video4,right_wrist=/dev/video6 \
-  ./apptainer/run_openarm_teleop_udp_record.sh
+SHUTDOWN_REPLAY_SPEED=0.75 \
+TELEOP_MODE=bilateral \
+ENABLE_CAMERA=1 \
+CAMERA_MAP=left_wrist=/dev/video8,front=/dev/video6,right_wrist=/dev/video0 \
+AUTO_GENERATE_LEROBOT_VIZ=0 \
+./apptainer/run_openarm_teleop_udp_record.sh
 ```
 
 起動時にカメラのread testを行ってからアームを有効化します。複数カメラの場合は
@@ -81,6 +85,39 @@ OUTPUT_BASE_DIR=/mnt/data/openarm_datasets ENABLE_CAMERA=1 CAMERA_MAP=front=/dev
 ```bash
 cd ${HOME}/gitrepo/openarm-bilateral-teleop-lerobot-deploy/dora-openarm-data-collection
 ./apptainer/run_openarm_teleop_udp_record.sh
+```
+
+huggingface upload
+```
+cd ~/gitrepo/openarm-bilateral-teleop-lerobot-deploy
+
+OPENARM_HF_REPO_ID="nkmurst/openarm_teleop_udp_d435_20260721_175116_fail_lerobot"
+
+apptainer exec \
+  --bind "$PWD/dora-openarm-data-collection:/workspace/dora-openarm-data-collection" \
+  --bind "$PWD/lerobot:/workspace/lerobot" \
+  --env PYTHONPATH=/workspace/lerobot/src \
+  --env "OPENARM_HF_REPO_ID=$OPENARM_HF_REPO_ID" \
+  lerobot/apptainer/lerobot_openarm.sif \
+  python - <<'PY'
+import os
+from lerobot.datasets import LeRobotDatasetcd
+
+dataset = LeRobotDataset(
+    repo_id=os.environ["OPENARM_HF_REPO_ID"],
+    root="/workspace/dora-openarm-data-collection/"
+         "openarm_teleop_udp_d435_20260721_175116_fail_lerobot",
+)
+
+print(dataset)
+
+dataset.push_to_hub(
+    private=True,
+    license=None,
+)
+
+print(f"Uploaded: https://huggingface.co/datasets/{dataset.repo_id}")
+PY
 ```
 
 ### Unilateralテレオペ
@@ -177,6 +214,32 @@ curl -X POST http://127.0.0.1:8000/quit
 カードには表示名、DoraのCamera ID（例：`camera_front`）、V4L2 device（例：`/dev/video4`）、
 最新画像、収録streamのFPS・jitter、解像度、最終画像の経過時間を表示します。1秒以上
 画像が届かない場合は`STALE`になります。
+
+テレオペ中に3台の露光をまとめてマニュアル設定する場合は、別terminalで次を実行します。
+
+```bash
+./apptainer/set_camera_manual_exposure.sh manual
+```
+
+既定値はleft wrist=`/dev/video0`（exposure 180、gain 20）、front=`/dev/video6`
+（exposure 180、gain 64）、right wrist=`/dev/video8`（exposure 180、gain 20）です。
+UIの`Device:`表示と異なる場合は環境変数で上書きします。
+
+```bash
+LEFT_WRIST_CAMERA_DEVICE=/dev/video8 \
+FRONT_CAMERA_DEVICE=/dev/video6 \
+RIGHT_WRIST_CAMERA_DEVICE=/dev/video0 \
+LEFT_WRIST_EXPOSURE=160 FRONT_EXPOSURE=180 RIGHT_WRIST_EXPOSURE=160 \
+LEFT_WRIST_GAIN=15 FRONT_GAIN=64 RIGHT_WRIST_GAIN=15 \
+  ./apptainer/set_camera_manual_exposure.sh manual
+```
+
+現在値の確認と自動露光への復帰は次のとおりです。
+
+```bash
+./apptainer/set_camera_manual_exposure.sh status
+./apptainer/set_camera_manual_exposure.sh auto
+```
 
 プレビューは既定で10 Hz、収録は`CAMERA_FPS`（既定30 Hz）のままです。FPS監視は全frameで行い、
 カメラノードが生成したJPEGのコピーとブラウザ取得だけを表示頻度までに抑えます。UI入力は古い画像を
@@ -512,3 +575,8 @@ mkdir -p calibration_logs
 最大絶対速度が3 degree/s以内、temperature付きのstate responseを受信できた場合に合格します。
 閾値超過は終了code 2、通信・実行errorは終了code 1です。torque off後にアームが動いた場合は
 現在姿勢がzeroではないため、閾値超過だけで校正失敗とは判定しないでください。
+
+
+### CAN ネットワークが落ちている
+CANの各IDに設定を再セットする
+```./can_recovery.sh```
